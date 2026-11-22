@@ -14,6 +14,7 @@ from scripts.update_coverage_shields import (
     DOC_BADGE_LABEL,
     TEST_BADGE_ALT,
     TEST_BADGE_LABEL,
+    build_clean_git_env,
     build_shield_markdown,
     compute_doc_coverage,
     compute_test_coverage,
@@ -243,6 +244,32 @@ def test_compute_doc_and_test_coverage(
 
     monkeypatch.setattr(subprocess, "run", fake_pytest_bad)
     with pytest.raises(RuntimeError, match="Unable to parse coverage output"):
+        compute_test_coverage(tmp_path)
+
+    # Test coverage when pytest fails a test despite emitting a TOTAL table
+    def fake_pytest_failed_with_table(
+        *_args: object, **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        """Simulate a failing pytest run that still outputs a TOTAL coverage line.
+
+        Returns:
+            Simulated CompletedProcess with returncode 1 and a TOTAL line.
+        """
+        return subprocess.CompletedProcess(
+            args=["pytest"],
+            returncode=1,
+            stdout=f"TOTAL 100 4 96%{nl}",
+            stderr="",
+        )
+
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "index.lock"))
+    cleaned_default = build_clean_git_env()
+    assert "GIT_INDEX_FILE" not in cleaned_default
+    cleaned_explicit = build_clean_git_env({"PATH": "/usr/bin", "GIT_DIR": "/tmp/.git"})
+    assert cleaned_explicit == {"PATH": "/usr/bin"}
+
+    monkeypatch.setattr(subprocess, "run", fake_pytest_failed_with_table)
+    with pytest.raises(RuntimeError, match="Pytest failed while computing coverage"):
         compute_test_coverage(tmp_path)
 
 

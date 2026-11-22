@@ -258,6 +258,26 @@ macro(_tb_unescape_line LINE_VAR)
 endmacro()
 
 # -----------------------------------------------------------------------------
+# toybox_write_var_if_different(<dest_path> <content_var>)
+# Writes "${${content_var}}" to <dest_path> only if its SHA-256 differs from
+# the existing file on disk, preserving semicolons and mtimes.
+# -----------------------------------------------------------------------------
+function(toybox_write_var_if_different DEST_PATH CONTENT_VAR)
+    if(EXISTS "${DEST_PATH}")
+        file(SHA256 "${DEST_PATH}" _old_sha)
+        string(SHA256 _new_sha "${${CONTENT_VAR}}")
+        if("${_old_sha}" STREQUAL "${_new_sha}")
+            return()
+        endif()
+    endif()
+    get_filename_component(_parent_dir "${DEST_PATH}" DIRECTORY)
+    if(NOT "${_parent_dir}" STREQUAL "" AND NOT EXISTS "${_parent_dir}")
+        file(MAKE_DIRECTORY "${_parent_dir}")
+    endif()
+    file(WRITE "${DEST_PATH}" "${${CONTENT_VAR}}")
+endfunction()
+
+# -----------------------------------------------------------------------------
 # toybox_ensure_source(
 #   DEST_DIR <dir>
 #   [COMMIT <sha>]
@@ -292,6 +312,26 @@ function(toybox_ensure_source)
     if(EXISTS "${_resolved}/toys.h" AND EXISTS "${_resolved}/main.c")
         return()
     endif()
+
+    foreach(_tb_git_env_var
+        GIT_ALTERNATE_OBJECT_DIRECTORIES
+        GIT_CONFIG
+        GIT_CONFIG_PARAMETERS
+        GIT_CONFIG_COUNT
+        GIT_OBJECT_DIRECTORY
+        GIT_DIR
+        GIT_WORK_TREE
+        GIT_IMPLICIT_WORK_TREE
+        GIT_GRAFT_FILE
+        GIT_INDEX_FILE
+        GIT_NO_REPLACE_OBJECTS
+        GIT_REPLACE_REF_BASE
+        GIT_PREFIX
+        GIT_SHALLOW_FILE
+        GIT_COMMON_DIR
+    )
+        unset(ENV{${_tb_git_env_var}})
+    endforeach()
 
     set(_errors "")
     foreach(_url IN LISTS ARG_REPO_URLS)
@@ -1451,12 +1491,12 @@ function(toybox_generate_build_files)
     _tb_generate_globals_and_tags("${_tb_abs}" _globals_h _tags_h)
     _tb_generate_help_h("${_tb_abs}" _help_h)
 
-    file(WRITE "${_gen_dir}/config.h" "${_config_h}")
-    file(WRITE "${_gen_dir}/newtoys.h" "${_newtoys_h}")
-    file(WRITE "${_gen_dir}/flags.h" "${_flags_h}")
-    file(WRITE "${_gen_dir}/globals.h" "${_globals_h}")
-    file(WRITE "${_gen_dir}/tags.h" "${_tags_h}")
-    file(WRITE "${_gen_dir}/help.h" "${_help_h}")
+    toybox_write_var_if_different("${_gen_dir}/config.h" _config_h)
+    toybox_write_var_if_different("${_gen_dir}/newtoys.h" _newtoys_h)
+    toybox_write_var_if_different("${_gen_dir}/flags.h" _flags_h)
+    toybox_write_var_if_different("${_gen_dir}/globals.h" _globals_h)
+    toybox_write_var_if_different("${_gen_dir}/tags.h" _tags_h)
+    toybox_write_var_if_different("${_gen_dir}/help.h" _help_h)
 
     set(_sys_dir "${_out_abs}/sys")
     file(MAKE_DIRECTORY "${_sys_dir}")
@@ -1464,7 +1504,7 @@ function(toybox_generate_build_files)
     set(_not_win_dos_cond "!defined(_WIN32) && !defined(_MSC_VER) && !defined(__WATCOMC__) && !defined(__DOS__) && !defined(__MSDOS__)")
     set(_bsd_apple_cond "defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)")
 
-    file(WRITE "${_sys_dir}/mount.h"
+    string(CONCAT _mount_h_text
         "#ifndef TOYBOX_GEN_SYS_MOUNT_H${_TB_NL}"
         "#define TOYBOX_GEN_SYS_MOUNT_H${_TB_NL}"
         "#if ${_win_dos_cond}${_TB_NL}"
@@ -1475,7 +1515,9 @@ function(toybox_generate_build_files)
         "#endif${_TB_NL}"
         "#endif${_TB_NL}"
     )
-    file(WRITE "${_sys_dir}/syscall.h"
+    toybox_write_var_if_different("${_sys_dir}/mount.h" _mount_h_text)
+
+    string(CONCAT _syscall_h_text
         "#ifndef TOYBOX_GEN_SYS_SYSCALL_H${_TB_NL}"
         "#define TOYBOX_GEN_SYS_SYSCALL_H${_TB_NL}"
         "#if ${_not_win_dos_cond}${_TB_NL}"
@@ -1483,7 +1525,9 @@ function(toybox_generate_build_files)
         "#endif${_TB_NL}"
         "#endif${_TB_NL}"
     )
-    file(WRITE "${_sys_dir}/ttydefaults.h"
+    toybox_write_var_if_different("${_sys_dir}/syscall.h" _syscall_h_text)
+
+    string(CONCAT _ttydefaults_h_text
         "#ifndef TOYBOX_GEN_SYS_TTYDEFAULTS_H${_TB_NL}"
         "#define TOYBOX_GEN_SYS_TTYDEFAULTS_H${_TB_NL}"
         "#ifndef CTRL${_TB_NL}"
@@ -1491,6 +1535,7 @@ function(toybox_generate_build_files)
         "#endif${_TB_NL}"
         "#endif${_TB_NL}"
     )
+    toybox_write_var_if_different("${_sys_dir}/ttydefaults.h" _ttydefaults_h_text)
 
     set(_stub_headers
         "sys/swap.h"
@@ -1503,7 +1548,7 @@ function(toybox_generate_build_files)
     foreach(_stub_name IN LISTS _stub_headers)
         string(REGEX REPLACE "[^A-Za-z0-9_]" "_" _guard_sfx "${_stub_name}")
         string(TOUPPER "TOYBOX_GEN_${_guard_sfx}" _guard)
-        file(WRITE "${_out_abs}/${_stub_name}"
+        string(CONCAT _stub_text
             "#ifndef ${_guard}${_TB_NL}"
             "#define ${_guard}${_TB_NL}"
             "#if ${_not_win_dos_cond}${_TB_NL}"
@@ -1515,9 +1560,10 @@ function(toybox_generate_build_files)
             "#endif${_TB_NL}"
             "#endif${_TB_NL}"
         )
+        toybox_write_var_if_different("${_out_abs}/${_stub_name}" _stub_text)
     endforeach()
 
-    file(WRITE "${_out_abs}/sched.h"
+    string(CONCAT _sched_h_text
         "#ifndef TOYBOX_GEN_SCHED_H${_TB_NL}"
         "#define TOYBOX_GEN_SCHED_H${_TB_NL}"
         "#if ${_win_dos_cond}${_TB_NL}"
@@ -1527,6 +1573,23 @@ function(toybox_generate_build_files)
         "#endif${_TB_NL}"
         "#endif${_TB_NL}"
     )
+    toybox_write_var_if_different("${_out_abs}/sched.h" _sched_h_text)
+
+    string(CONCAT _syslog_h_text
+        "#ifndef TOYBOX_GEN_SYSLOG_H${_TB_NL}"
+        "#define TOYBOX_GEN_SYSLOG_H${_TB_NL}"
+        "#if ${_win_dos_cond}${_TB_NL}"
+        "#include <stdarg.h>${_TB_NL}"
+        "#ifdef vsyslog${_TB_NL}"
+        "#undef vsyslog${_TB_NL}"
+        "#endif${_TB_NL}"
+        "#include ${_TB_DQ}posix-syslog.h${_TB_DQ}${_TB_NL}"
+        "#else${_TB_NL}"
+        "#include_next <syslog.h>${_TB_NL}"
+        "#endif${_TB_NL}"
+        "#endif${_TB_NL}"
+    )
+    toybox_write_var_if_different("${_out_abs}/syslog.h" _syslog_h_text)
 
     set(_all_rel_sources "main.c")
     foreach(_lib_rel IN LISTS TOYBOX_CORE_LIB_SOURCES)
@@ -1543,7 +1606,7 @@ function(toybox_generate_build_files)
     list(APPEND _cmake_lines ")")
     string(JOIN "${_TB_NL}" _cmake_text ${_cmake_lines})
     string(APPEND _cmake_text "${_TB_NL}")
-    file(WRITE "${_out_abs}/enabled_sources.cmake" "${_cmake_text}")
+    toybox_write_var_if_different("${_out_abs}/enabled_sources.cmake" _cmake_text)
 
     if(ARG_OUT_SOURCES_VAR)
         set(_abs_sources "")

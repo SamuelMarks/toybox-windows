@@ -9,10 +9,11 @@ the corresponding shields.io badges in ``README.md``.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 DOC_BADGE_ALT = "Doc Coverage"
@@ -23,6 +24,37 @@ TEST_BADGE_LABEL = "test%20coverage"
 
 DOC_RESULT_RE = re.compile(r"actual:\s*([\d.]+)%", re.IGNORECASE)
 COV_TOTAL_RE = re.compile(r"^TOTAL\s+.*?\s([\d.]+)%\s*$", re.MULTILINE)
+
+GIT_LOCAL_ENV_VARS: tuple[str, ...] = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+)
+
+
+def build_clean_git_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Build a subprocess environment mapping with repository-local Git variables removed.
+
+    Args:
+        env: Optional source environment mapping (defaults to ``os.environ``).
+
+    Returns:
+        Dictionary copy of the environment without repository-local ``GIT_*`` variables.
+    """
+    source_env: Mapping[str, str] = os.environ if env is None else env
+    return {key: val for key, val in source_env.items() if key not in GIT_LOCAL_ENV_VARS}
 
 
 def get_shield_color(percentage: float) -> str:
@@ -129,11 +161,13 @@ def compute_test_coverage(repo_root: Path) -> float:
         RuntimeError: If coverage calculation fails or output cannot be parsed.
     """
     nl = chr(10)
+    clean_env = build_clean_git_env()
     cov_file = repo_root / ".coverage"
     if cov_file.is_file():
         report_res = subprocess.run(
             [sys.executable, "-m", "coverage", "report"],
             cwd=repo_root,
+            env=clean_env,
             capture_output=True,
             text=True,
             check=False,
@@ -152,8 +186,10 @@ def compute_test_coverage(repo_root: Path) -> float:
             "--cov=tests",
             "--cov-branch",
             "--cov-report=term",
+            "--cov-fail-under=0",
         ],
         cwd=repo_root,
+        env=clean_env,
         capture_output=True,
         text=True,
         check=False,
@@ -162,6 +198,11 @@ def compute_test_coverage(repo_root: Path) -> float:
     match = COV_TOTAL_RE.search(combined)
     if match is None:
         raise RuntimeError(f"Unable to parse coverage output: {combined.strip()}")
+    if pytest_res.returncode != 0:
+        raise RuntimeError(
+            f"Pytest failed while computing coverage (exit {pytest_res.returncode}): "
+            f"{combined.strip()}"
+        )
     return float(match.group(1))
 
 

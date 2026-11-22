@@ -1,11 +1,18 @@
-"""Unit tests for ``cmake/GenerateToyboxHeaders.cmake``."""
+"""Unit tests for ``cmake/GenerateToyboxHeaders.cmake`` and ``CMakeLists.txt``."""
 
 from __future__ import annotations
 
+import re
+import shutil
 import subprocess
 from pathlib import Path
 
-CMAKE_SCRIPT = Path(__file__).resolve().parent.parent / "cmake" / "GenerateToyboxHeaders.cmake"
+import pytest
+
+from scripts.update_coverage_shields import build_clean_git_env
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CMAKE_SCRIPT = REPO_ROOT / "cmake" / "GenerateToyboxHeaders.cmake"
 
 
 def _create_mock_toybox_tree(root: Path) -> Path:
@@ -152,6 +159,7 @@ def test_cmake_script_mode_integration(tmp_path: Path) -> None:
         assert (out_win / "generated" / gen_file).is_file()
     assert (out_win / "enabled_sources.cmake").is_file()
     assert (out_win / "sys" / "mount.h").is_file()
+    assert (out_win / "syslog.h").is_file()
 
     cfg_h = (out_win / "generated" / "config.h").read_text(encoding="utf-8")
     assert "#define CFG_CAT 1" in cfg_h
@@ -220,3 +228,151 @@ def test_cmake_script_mode_integration(tmp_path: Path) -> None:
     )
     assert res_bad.returncode != 0
     assert "Invalid toybox source directory" in res_bad.stderr
+
+
+def _git(repo: Path, *args: str) -> str:
+    """Execute a Git command in ``repo`` with isolated identity and signing disabled.
+
+    Args:
+        repo: Working directory of the Git repository.
+        *args: Git subcommand and arguments.
+
+    Returns:
+        Stripped standard output from the Git command.
+    """
+    res = subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "tag.gpgsign=false",
+            *args,
+        ],
+        cwd=repo,
+        env=build_clean_git_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    return res.stdout.strip()
+
+
+def test_auto_win_msvc_tracks_latest_master(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify ``auto-win-msvc`` is unpinned and reconfigures always pull latest ``master``.
+
+    Args:
+        tmp_path: Pytest temporary directory fixture.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    nl = chr(10)
+    sentinel_index = tmp_path / "outer_index.lock"
+    sentinel_index.write_text("UNTOUCHED", encoding="utf-8")
+    monkeypatch.setenv("GIT_INDEX_FILE", str(sentinel_index))
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "outer_git_dir"))
+
+    cmake_lists = (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert 'set(AUTO_WIN_MSVC_GIT_TAG "origin/master"' in cmake_lists
+    assert "FETCHCONTENT_UPDATES_DISCONNECTED_AUTO_WIN_MSVC OFF" in cmake_lists
+    assert "GIT_REMOTE_UPDATE_STRATEGY CHECKOUT" in cmake_lists
+
+    ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert ci_yml.count("repository: SamuelMarks/auto-win-msvc") == 4
+    assert ci_yml.count("ref: master") == 4
+    assert "msdos_testing: true" in ci_yml
+    assert "run_dos_watcom_matrix.sh" in ci_yml
+    assert re.search(r"ref:\s*[0-9a-f]{7,40}\b", ci_yml) is None
+
+    precommit_yml = (REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    assert "id: build-msdos" in precommit_yml
+    assert "id: test-msdos" in precommit_yml
+    assert "precommit_matrix.py" in precommit_yml
+
+    tb_dir = _create_mock_toybox_tree(tmp_path)
+    awm_remote = tmp_path / "awm_remote"
+    awm_remote.mkdir()
+    _git(awm_remote, "init")
+    _git(awm_remote, "checkout", "-B", "master")
+
+    awm_cmake = awm_remote / "CMakeLists.txt"
+    base_awm_cmake = nl.join(
+        [
+            "cmake_minimum_required(VERSION 3.15)",
+            "project(auto-win-msvc LANGUAGES NONE)",
+            "add_library(auto-win-msvc INTERFACE)",
+        ]
+    )
+    awm_cmake.write_text(f"{base_awm_cmake}{nl}# rev 1{nl}", encoding="utf-8")
+    _git(awm_remote, "add", "CMakeLists.txt")
+    _git(awm_remote, "commit", "-m", "initial master")
+    sha1 = _git(awm_remote, "rev-parse", "HEAD")
+
+    clean_env = build_clean_git_env()
+    build_dir = tmp_path / "build_awm"
+    res1 = subprocess.run(
+        [
+            "cmake",
+            "-B",
+            str(build_dir),
+            "-S",
+            str(REPO_ROOT),
+            "-DCMAKE_C_COMPILER_WORKS=TRUE",
+            f"-DTOYBOX_SOURCE_DIR={tb_dir.as_posix()}",
+            "-DAUTO_WIN_MSVC_FORCE_FETCH=ON",
+            f"-DAUTO_WIN_MSVC_GIT_REPOSITORY={awm_remote.as_posix()}",
+            "-DAUTO_WIN_MSVC_GIT_TAG=master",
+            "-DFETCHCONTENT_UPDATES_DISCONNECTED=ON",
+            "-DBUILD_TESTING=OFF",
+        ],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res1.returncode == 0, res1.stderr
+    fetched_dir = build_dir / "_deps" / "auto_win_msvc-src"
+    assert _git(fetched_dir, "rev-parse", "HEAD") == sha1
+
+    # Advance remote master (fast-forward) and ensure reconfigure pulls sha2
+    awm_cmake.write_text(f"{base_awm_cmake}{nl}# rev 2{nl}", encoding="utf-8")
+    _git(awm_remote, "add", "CMakeLists.txt")
+    _git(awm_remote, "commit", "-m", "second master commit")
+    sha2 = _git(awm_remote, "rev-parse", "HEAD")
+    assert sha2 != sha1
+
+    res2 = subprocess.run(
+        ["cmake", "-B", str(build_dir), "-S", str(REPO_ROOT)],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res2.returncode == 0, res2.stderr
+    assert _git(fetched_dir, "rev-parse", "HEAD") == sha2
+
+    # Rewrite remote master history (force-push equivalent) and ensure reconfigure pulls sha3
+    awm_cmake.write_text(f"{base_awm_cmake}{nl}# rev 3 rewritten{nl}", encoding="utf-8")
+    _git(awm_remote, "add", "CMakeLists.txt")
+    _git(awm_remote, "commit", "--amend", "-m", "rewritten master commit")
+    sha3 = _git(awm_remote, "rev-parse", "HEAD")
+    assert sha3 not in {sha1, sha2}
+
+    # Also pass uncleaned environment to verify CMakeLists.txt itself unsets GIT_* vars
+    res3 = subprocess.run(
+        ["cmake", "-B", str(build_dir), "-S", str(REPO_ROOT)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res3.returncode == 0, res3.stderr
+    assert _git(fetched_dir, "rev-parse", "HEAD") == sha3
+    assert sentinel_index.read_text(encoding="utf-8") == "UNTOUCHED"
+    shutil.rmtree(build_dir)
