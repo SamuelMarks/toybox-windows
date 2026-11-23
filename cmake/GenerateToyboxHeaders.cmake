@@ -14,7 +14,7 @@
 #   8. enabled_sources.cmake
 #
 # Also provides toybox_ensure_source() for shallow HTTPS fetching of upstream
-# Toybox with multi-mirror fallback, and toybox_parse_version().
+# Toybox with multi-mirror fallback.
 # =============================================================================
 
 set(TOYBOX_DEFAULT_REV "0.8.15")
@@ -390,18 +390,6 @@ function(toybox_ensure_source)
         set(_joined_errors "no repository URLs configured")
     endif()
     message(FATAL_ERROR "Failed to fetch upstream toybox (${ARG_COMMIT}): ${_joined_errors}")
-endfunction()
-
-# -----------------------------------------------------------------------------
-# toybox_parse_version(<toys_h_text> <out_version>)
-# -----------------------------------------------------------------------------
-function(toybox_parse_version TOYS_H_TEXT OUT_VERSION)
-    set(_version "0.8.15")
-    string(REGEX MATCH "#define[ ${_TB_TAB}]+TOYBOX_VERSION[ ${_TB_TAB}]+${_TB_DQ}([^${_TB_DQ}]+)${_TB_DQ}" _match "${TOYS_H_TEXT}")
-    if(_match)
-        string(STRIP "${CMAKE_MATCH_1}" _version)
-    endif()
-    set(${OUT_VERSION} "${_version}" PARENT_SCOPE)
 endfunction()
 
 # -----------------------------------------------------------------------------
@@ -1460,7 +1448,7 @@ endfunction()
 # -----------------------------------------------------------------------------
 function(toybox_generate_build_files)
     set(_options TARGET_DOS)
-    set(_one_value_args TOYBOX_DIR OUT_DIR PYTHON_EXECUTABLE OUT_SOURCES_VAR)
+    set(_one_value_args TOYBOX_DIR OUT_DIR OUT_SOURCES_VAR)
     set(_multi_value_args "")
     cmake_parse_arguments(ARG "${_options}" "${_one_value_args}" "${_multi_value_args}" ${ARGN})
 

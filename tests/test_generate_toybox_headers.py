@@ -376,3 +376,44 @@ def test_auto_win_msvc_tracks_latest_master(
     assert _git(fetched_dir, "rev-parse", "HEAD") == sha3
     assert sentinel_index.read_text(encoding="utf-8") == "UNTOUCHED"
     shutil.rmtree(build_dir)
+
+
+def test_cmake_target_hygiene_and_no_globals() -> None:
+    """Verify CMake files use ``target_*`` commands and omit globals or dead options."""
+    cmake_lists = (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    codegen_cmake = CMAKE_SCRIPT.read_text(encoding="utf-8")
+    vagrantfile = (REPO_ROOT / "vagrant" / "dos" / "Vagrantfile").read_text(encoding="utf-8")
+
+    assert "target_include_directories(toybox PRIVATE" in cmake_lists
+    assert "target_link_libraries(toybox PRIVATE" in cmake_lists
+    assert "target_compile_features(toybox PRIVATE c_std_11)" in cmake_lists
+    assert "target_compile_definitions(toybox PRIVATE" in cmake_lists
+    assert "target_compile_options(toybox PRIVATE" in cmake_lists
+    assert "target_link_options(toybox PRIVATE" in cmake_lists
+
+    assert re.search(r"(?m)^\s*include_directories\s*\(", cmake_lists) is None
+    assert re.search(r"(?m)^\s*add_definitions\s*\(", cmake_lists) is None
+    assert re.search(r"(?m)^\s*add_compile_options\s*\(", cmake_lists) is None
+    assert re.search(r"(?m)^\s*add_compile_definitions\s*\(", cmake_lists) is None
+    assert re.search(r"(?m)^\s*link_libraries\s*\(", cmake_lists) is None
+    assert re.search(r"(?m)^\s*link_directories\s*\(", cmake_lists) is None
+
+    assert "CMAKE_C_STANDARD" not in cmake_lists
+    assert "CMAKE_C_FLAGS_INIT" not in cmake_lists
+    assert "CMAKE_C_FLAGS_DEBUG" not in cmake_lists
+    assert "CMAKE_EXE_LINKER_FLAGS_DEBUG" not in cmake_lists
+    assert "set(CMAKE_C_FLAGS " not in cmake_lists
+    assert "CMAKE_OSX_ARCHITECTURES" not in cmake_lists
+    assert "AUTO_WIN_MSVC_BUILD_TESTS" not in cmake_lists
+    assert "CMP0091" not in cmake_lists
+    assert "CMP0135" not in cmake_lists
+    assert "CMP0141" not in cmake_lists
+    assert "shlwapi" not in cmake_lists
+    assert "bcrypt" not in cmake_lists
+    assert "dos4gw.exe" not in cmake_lists
+
+    assert "toybox_parse_version" not in codegen_cmake
+    assert "PYTHON_EXECUTABLE" not in codegen_cmake
+
+    assert "CMAKE_C_STANDARD" not in vagrantfile
+    assert "target_compile_features(dosmath PUBLIC c_std_90)" in vagrantfile

@@ -22,21 +22,6 @@
 # =============================================================================
 
 cmake_minimum_required(VERSION 3.15)
-if(POLICY CMP0135)
-    cmake_policy(SET CMP0135 NEW)
-endif()
-if(POLICY CMP0091)
-    cmake_policy(SET CMP0091 NEW)
-    set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
-endif()
-if(POLICY CMP0141)
-    cmake_policy(SET CMP0141 NEW)
-    set(CMAKE_POLICY_DEFAULT_CMP0141 NEW)
-endif()
-
-if((CMAKE_SYSTEM_NAME STREQUAL "Windows" OR CMAKE_SYSTEM_NAME STREQUAL "DOS") AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
-    set(CMAKE_OSX_ARCHITECTURES "")
-endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "DOS")
     set(CMAKE_SYSTEM_PROCESSOR "I386" CACHE STRING "32-bit Protected-Mode DOS" FORCE)
@@ -59,24 +44,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "DOS")
             set(CMAKE_C_COMPILER "${_tb_wcl386}")
         endif()
     endif()
-    if(NOT CMAKE_C_FLAGS_INIT MATCHES "-3r")
-        set(CMAKE_C_FLAGS_INIT "-bt=dos -mf -3r -zq")
-    endif()
 endif()
 
 project(toybox-windows VERSION 0.8.15 LANGUAGES C)
 
 include(CTest)
 include(FetchContent)
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateToyboxHeaders.cmake")
 
 # -----------------------------------------------------------------------------
 # 1. Locate or Fetch auto-win-msvc Compatibility Layer
 # -----------------------------------------------------------------------------
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static libraries" FORCE)
-set(AUTO_WIN_MSVC_BUILD_TESTS OFF CACHE BOOL "Disable auto-win-msvc internal tests" FORCE)
-set(AUTO_WIN_MSVC_BUILD_TESTING OFF CACHE BOOL "Disable auto-win-msvc internal test targets" FORCE)
 set(AUTO_WIN_MSVC_GIT_REPOSITORY "https://github.com/SamuelMarks/auto-win-msvc.git"
     CACHE STRING "Git repository URL for auto-win-msvc")
 set(AUTO_WIN_MSVC_GIT_TAG "origin/master"
@@ -92,30 +70,6 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "DOS" OR WATCOM OR CMAKE_C_COMPILER_ID MATCHES "Watcom")
     set(TOYBOX_TARGET_DOS TRUE)
-    set(AUTO_WIN_MSVC_SINGLE_THREADED ON CACHE BOOL "Enable single-threaded mode for DOS" FORCE)
-    string(REPLACE "-d2" "-d0" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
-    string(REPLACE "debug all" "" CMAKE_EXE_LINKER_FLAGS_DEBUG "${CMAKE_EXE_LINKER_FLAGS_DEBUG}")
-    set(_tb_orig_fi "")
-    if(CMAKE_C_FLAGS MATCHES "-fi=\"([^\"]+)\"")
-        set(_tb_orig_fi "${CMAKE_MATCH_1}")
-    elseif(CMAKE_C_FLAGS MATCHES "-fi=([^ ]+)")
-        set(_tb_orig_fi "${CMAKE_MATCH_1}")
-    endif()
-    if(NOT "${_tb_orig_fi}" STREQUAL "" AND EXISTS "${_tb_orig_fi}")
-        set(_tb_cached_fi "${CMAKE_CURRENT_BINARY_DIR}/openwatcom_compat_cached.h")
-        if(EXISTS "${_tb_cached_fi}")
-            file(SHA256 "${_tb_orig_fi}" _orig_fi_sha)
-            file(SHA256 "${_tb_cached_fi}" _cached_fi_sha)
-            if(NOT "${_orig_fi_sha}" STREQUAL "${_cached_fi_sha}")
-                configure_file("${_tb_orig_fi}" "${_tb_cached_fi}" COPYONLY)
-            endif()
-        else()
-            configure_file("${_tb_orig_fi}" "${_tb_cached_fi}" COPYONLY)
-        endif()
-        string(REPLACE "${_tb_orig_fi}" "${_tb_cached_fi}" _tb_updated_c_flags "${CMAKE_C_FLAGS}")
-        set(CMAKE_C_FLAGS "${_tb_updated_c_flags}" CACHE STRING "Flags used by the C compiler" FORCE)
-        set(CMAKE_C_FLAGS "${_tb_updated_c_flags}")
-    endif()
 else()
     set(TOYBOX_TARGET_DOS FALSE)
 endif()
@@ -162,10 +116,24 @@ if(WIN32 OR MSVC OR MINGW OR TOYBOX_TARGET_DOS OR NOT DEFINED AUTO_WIN_MSVC_DIR)
     )
         unset(ENV{${_tb_git_env_var}})
     endforeach()
+
     set(_saved_build_testing "${BUILD_TESTING}")
     set(_saved_updates_disconnected "${FETCHCONTENT_UPDATES_DISCONNECTED}")
-    set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    if(DEFINED BUILD_SHARED_LIBS)
+        set(_had_build_shared_libs TRUE)
+        set(_saved_build_shared_libs "${BUILD_SHARED_LIBS}")
+    else()
+        set(_had_build_shared_libs FALSE)
+    endif()
+
+    set(BUILD_TESTING OFF)
+    set(BUILD_SHARED_LIBS OFF)
+    set(AUTO_WIN_MSVC_BUILD_TESTING OFF)
+    if(TOYBOX_TARGET_DOS)
+        set(AUTO_WIN_MSVC_SINGLE_THREADED ON)
+    endif()
     set(FETCHCONTENT_UPDATES_DISCONNECTED OFF)
+
     set(_awm_fetch_args
         GIT_REPOSITORY "${AUTO_WIN_MSVC_GIT_REPOSITORY}"
         GIT_TAG        "${_awm_effective_git_tag}"
@@ -175,8 +143,28 @@ if(WIN32 OR MSVC OR MINGW OR TOYBOX_TARGET_DOS OR NOT DEFINED AUTO_WIN_MSVC_DIR)
     endif()
     FetchContent_Declare(auto_win_msvc ${_awm_fetch_args})
     FetchContent_MakeAvailable(auto_win_msvc)
+
+    unset(AUTO_WIN_MSVC_BUILD_TESTING)
+    unset(AUTO_WIN_MSVC_SINGLE_THREADED)
+    if(_had_build_shared_libs)
+        set(BUILD_SHARED_LIBS "${_saved_build_shared_libs}")
+    else()
+        unset(BUILD_SHARED_LIBS)
+    endif()
     set(FETCHCONTENT_UPDATES_DISCONNECTED "${_saved_updates_disconnected}")
-    set(BUILD_TESTING "${_saved_build_testing}" CACHE BOOL "" FORCE)
+    set(BUILD_TESTING "${_saved_build_testing}")
+
+    if(TOYBOX_TARGET_DOS AND TARGET auto-win-msvc)
+        get_target_property(_awm_target_type auto-win-msvc TYPE)
+        if(NOT "${_awm_target_type}" STREQUAL "INTERFACE_LIBRARY")
+            target_compile_options(auto-win-msvc PRIVATE
+                -bt=dos
+                -mf
+                -3r
+                $<$<CONFIG:Debug>:-d0>
+            )
+        endif()
+    endif()
 endif()
 
 # -----------------------------------------------------------------------------
@@ -227,9 +215,12 @@ elseif(DEFINED AUTO_WIN_MSVC_DIR AND EXISTS "${AUTO_WIN_MSVC_DIR}/cmake/AutoWinM
     include("${AUTO_WIN_MSVC_DIR}/cmake/AutoWinMsvcTransform.cmake")
 endif()
 
+set(TOYBOX_INCLUDE_DIRS "${TOYBOX_GENERATED_DIR}")
+
 if(COMMAND auto_win_msvc_transform_sources)
+    set(_tb_src_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/src_gen")
     set(_tb_transform_args
-        OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/src_gen"
+        OUTPUT_DIR "${_tb_src_gen_dir}"
         SOURCES ${TOYBOX_RAW_SOURCES}
         OUTPUT_VAR TOYBOX_SOURCES
     )
@@ -237,8 +228,9 @@ if(COMMAND auto_win_msvc_transform_sources)
         list(APPEND _tb_transform_args RENAME_MAIN toybox_real_main)
     endif()
     auto_win_msvc_transform_sources(${_tb_transform_args})
+    list(APPEND TOYBOX_INCLUDE_DIRS "${_tb_src_gen_dir}")
     if(TOYBOX_TARGET_DOS)
-        set(_tb_dos_entry "${CMAKE_CURRENT_BINARY_DIR}/src_gen/dos_entry.c")
+        set(_tb_dos_entry "${_tb_src_gen_dir}/dos_entry.c")
         string(CONCAT _tb_dos_entry_text
 "#include <stdlib.h>
 
@@ -246,7 +238,7 @@ int toybox_real_main(int argc, char *argv[]);
 
 int main(int argc, char *argv[])
 {
-    static char dos_argv0[] = \"toybox\";
+    static char dos_argv0[] = ${_TB_DQ}toybox${_TB_DQ};
     char *fallback_argv[2];
     if (!argv) {
         fallback_argv[0] = dos_argv0;
@@ -272,19 +264,26 @@ else()
     set(TOYBOX_SOURCES ${TOYBOX_RAW_SOURCES})
 endif()
 
+list(APPEND TOYBOX_INCLUDE_DIRS "${TOYBOX_SOURCE_DIR}")
+
 # -----------------------------------------------------------------------------
-# 5. Executable Target, Include Directories, and Platform Flags
+# 5. Executable Target, Include Directories, and Platform Target Options
 # -----------------------------------------------------------------------------
 add_executable(toybox ${TOYBOX_SOURCES})
 
-target_include_directories(toybox PRIVATE
-    "${TOYBOX_GENERATED_DIR}"
-    "${CMAKE_CURRENT_BINARY_DIR}/src_gen"
-    "${TOYBOX_SOURCE_DIR}"
-)
+target_include_directories(toybox PRIVATE ${TOYBOX_INCLUDE_DIRS})
 
-if(WIN32 OR MSVC OR MINGW OR TOYBOX_TARGET_DOS)
+if(TARGET auto-win-msvc AND (WIN32 OR MSVC OR MINGW OR TOYBOX_TARGET_DOS))
     target_link_libraries(toybox PRIVATE auto-win-msvc)
+endif()
+
+if("c_std_11" IN_LIST CMAKE_C_COMPILE_FEATURES)
+    target_compile_features(toybox PRIVATE c_std_11)
+    set_target_properties(toybox PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED ON
+        C_EXTENSIONS ON
+    )
 endif()
 
 set(_awm_configure_h "${auto_win_msvc_SOURCE_DIR}/include/auto-win-msvc-configure.h")
@@ -295,37 +294,39 @@ endif()
 if(MSVC)
     target_compile_definitions(toybox PRIVATE
         _CRT_SECURE_NO_WARNINGS
-        _CRT_NONSTDC_NO_DEPRECATE
-        _WINSOCK_DEPRECATED_NO_WARNINGS
         WIN32_LEAN_AND_MEAN
     )
     target_compile_options(toybox PRIVATE
         /utf-8
-        /std:c11
         /wd4018 /wd4090 /wd4101 /wd4113 /wd4146 /wd4244 /wd4267 /wd4311 /wd4312 /wd4996
     )
     if(EXISTS "${_awm_configure_h}")
         target_compile_options(toybox PRIVATE "/FI${_awm_configure_h}")
     endif()
-    target_link_libraries(toybox PRIVATE
-        ws2_32
-        advapi32
-        userenv
-        psapi
-        iphlpapi
-        shlwapi
-        bcrypt
-    )
 elseif(WATCOM OR CMAKE_C_COMPILER_ID MATCHES "Watcom")
     set(_tb_watcom_preinc "${CMAKE_CURRENT_BINARY_DIR}/toybox_watcom_preinclude.h")
-    set(_tb_preinc_lines "/* Generated OpenWatcom pre-include wrapper */\n")
-    if(CMAKE_C_FLAGS MATCHES "-fi=\"([^\"]+)\"")
-        string(APPEND _tb_preinc_lines "#include \"${CMAKE_MATCH_1}\"\n")
+    set(_tb_preinc_lines "/* Generated OpenWatcom pre-include wrapper */${_TB_NL}")
+    set(_tb_orig_fi "")
+    if(CMAKE_C_FLAGS MATCHES "-fi=${_TB_DQ}([^${_TB_DQ}]+)${_TB_DQ}")
+        set(_tb_orig_fi "${CMAKE_MATCH_1}")
     elseif(CMAKE_C_FLAGS MATCHES "-fi=([^ ]+)")
-        string(APPEND _tb_preinc_lines "#include \"${CMAKE_MATCH_1}\"\n")
+        set(_tb_orig_fi "${CMAKE_MATCH_1}")
+    endif()
+    if(NOT "${_tb_orig_fi}" STREQUAL "" AND EXISTS "${_tb_orig_fi}")
+        set(_tb_cached_fi "${CMAKE_CURRENT_BINARY_DIR}/openwatcom_compat_cached.h")
+        if(EXISTS "${_tb_cached_fi}")
+            file(SHA256 "${_tb_orig_fi}" _orig_fi_sha)
+            file(SHA256 "${_tb_cached_fi}" _cached_fi_sha)
+            if(NOT "${_orig_fi_sha}" STREQUAL "${_cached_fi_sha}")
+                configure_file("${_tb_orig_fi}" "${_tb_cached_fi}" COPYONLY)
+            endif()
+        else()
+            configure_file("${_tb_orig_fi}" "${_tb_cached_fi}" COPYONLY)
+        endif()
+        string(APPEND _tb_preinc_lines "#include ${_TB_DQ}${_tb_cached_fi}${_TB_DQ}${_TB_NL}")
     endif()
     if(EXISTS "${_awm_configure_h}")
-        string(APPEND _tb_preinc_lines "#include \"${_awm_configure_h}\"\n")
+        string(APPEND _tb_preinc_lines "#include ${_TB_DQ}${_awm_configure_h}${_TB_DQ}${_TB_NL}")
     endif()
     string(APPEND _tb_preinc_lines
 "#include <stddef.h>
@@ -340,30 +341,31 @@ static __inline size_t _tb_strnlen(const char *s, size_t maxlen) {
 #endif
 ")
     toybox_write_var_if_different("${_tb_watcom_preinc}" _tb_preinc_lines)
-    target_compile_options(toybox PRIVATE "-fi=${_tb_watcom_preinc}")
-    target_compile_options(toybox PRIVATE -za99 -wcd=107 -wcd=1178 -wcd=1179 -wcd=124 -wcd=136 -wcd=201 -wcd=202)
+    target_compile_options(toybox PRIVATE
+        -bt=dos
+        -mf
+        -3r
+        -za99
+        $<$<CONFIG:Debug>:-d0>
+        "-fi=${_tb_watcom_preinc}"
+        -wcd=107 -wcd=1178 -wcd=1179 -wcd=124 -wcd=136 -wcd=201 -wcd=202
+    )
+    target_link_options(toybox PRIVATE
+        "SHELL:option stack=65536"
+        "SHELL:option eliminate"
+    )
 elseif(MINGW)
     if(EXISTS "${_awm_configure_h}")
         target_compile_options(toybox PRIVATE "-include" "${_awm_configure_h}")
     endif()
-    target_compile_options(toybox PRIVATE -std=gnu11 -w -funsigned-char)
-    target_link_libraries(toybox PRIVATE
-        ws2_32
-        advapi32
-        userenv
-        psapi
-        iphlpapi
-        shlwapi
-        bcrypt
-    )
+    target_compile_options(toybox PRIVATE -w -funsigned-char)
 else()
     target_compile_options(toybox PRIVATE
-        -std=gnu11
         -funsigned-char
         -Wno-deprecated-declarations
-        -Wno-string-plus-int
         -Wno-char-subscripts
         -Wno-unused-result
+        $<$<C_COMPILER_ID:Clang,AppleClang>:-Wno-string-plus-int>
     )
     find_library(MATH_LIBRARY m)
     if(MATH_LIBRARY)
@@ -376,30 +378,15 @@ else()
 endif()
 
 # -----------------------------------------------------------------------------
-# 6. OpenWatcom DOS Extender Staging (dos32a.exe / dos4gw.exe)
-# -----------------------------------------------------------------------------
-if(TOYBOX_TARGET_DOS)
-    set(_watcom_env "$ENV{WATCOM}")
-    if(_watcom_env)
-        file(TO_CMAKE_PATH "${_watcom_env}" _watcom_root)
-        foreach(_extender dos32a.exe dos4gw.exe)
-            if(EXISTS "${_watcom_root}/binw/${_extender}")
-                file(COPY "${_watcom_root}/binw/${_extender}"
-                     DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
-            endif()
-        endforeach()
-    endif()
-endif()
-
-# -----------------------------------------------------------------------------
-# 7. Installation & CPack Configuration
+# 6. Installation & CPack Configuration
 # -----------------------------------------------------------------------------
 install(TARGETS toybox RUNTIME DESTINATION bin)
 include("${CMAKE_CURRENT_SOURCE_DIR}/CPackConfig.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/CPackSourceConfig.cmake")
 include(CPack)
 
 # -----------------------------------------------------------------------------
-# 8. CTest Functional Verification Suite
+# 7. CTest Functional Verification Suite
 # -----------------------------------------------------------------------------
 if(TOYBOX_TARGET_DOS AND CMAKE_CROSSCOMPILING_EMULATOR AND NOT "${CMAKE_CROSSCOMPILING_EMULATOR}" MATCHES "msdos_ctest_emulator\\.rb")
     set(TOYBOX_DOS_EMULATOR_RB "${CMAKE_CURRENT_BINARY_DIR}/toybox_dos_ctest_emulator.rb")
@@ -616,6 +603,7 @@ if(BUILD_TESTING)
     set_tests_properties(toybox_awk PROPERTIES PASS_REGULAR_EXPRESSION "^42")
 
     if(NOT TOYBOX_TARGET_DOS)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
         set(_pipeline_cmd
             "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_toybox_tests.py"
             --toybox "$<TARGET_FILE:toybox>"

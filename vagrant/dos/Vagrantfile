@@ -428,11 +428,11 @@ module MSDOSOpenWatcomCI
 
       enable_testing()
 
-      set(CMAKE_C_STANDARD 90)
-      set(CMAKE_C_STANDARD_REQUIRED ON)
-
       add_library(dosmath STATIC src/dosmath.c)
       target_include_directories(dosmath PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+      if("c_std_90" IN_LIST CMAKE_C_COMPILE_FEATURES)
+        target_compile_features(dosmath PUBLIC c_std_90)
+      endif()
 
       add_executable(t_add tests/test_add.c)
       target_link_libraries(t_add PRIVATE dosmath)
