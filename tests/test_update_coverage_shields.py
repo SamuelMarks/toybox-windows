@@ -124,6 +124,10 @@ def test_compute_doc_and_test_coverage(
     def fake_interrogate_ok(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         """Return a simulated successful interrogate CompletedProcess.
 
+        Args:
+            *_args: Ignored positional subprocess arguments.
+            **_kwargs: Ignored keyword subprocess arguments.
+
         Returns:
             Simulated CompletedProcess with 100% actual coverage.
         """
@@ -140,6 +144,10 @@ def test_compute_doc_and_test_coverage(
     # Doc coverage parse error
     def fake_interrogate_bad(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         """Return a simulated malformed interrogate CompletedProcess.
+
+        Args:
+            *_args: Ignored positional subprocess arguments.
+            **_kwargs: Ignored keyword subprocess arguments.
 
         Returns:
             Simulated CompletedProcess with unparseable output.
@@ -161,6 +169,10 @@ def test_compute_doc_and_test_coverage(
 
     def fake_cov_report_ok(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         """Return a simulated successful coverage report CompletedProcess.
+
+        Args:
+            *_args: Ignored positional subprocess arguments.
+            **_kwargs: Ignored keyword subprocess arguments.
 
         Returns:
             Simulated CompletedProcess with TOTAL 100%.
@@ -185,6 +197,8 @@ def test_compute_doc_and_test_coverage(
 
         Args:
             cmd: Subprocess command list.
+            *_args: Ignored positional subprocess arguments.
+            **_kwargs: Ignored keyword subprocess arguments.
 
         Returns:
             Simulated CompletedProcess for coverage or pytest.
@@ -213,6 +227,8 @@ def test_compute_doc_and_test_coverage(
 
         Args:
             cmd: Subprocess command list.
+            *_args: Ignored positional subprocess arguments.
+            **_kwargs: Ignored keyword subprocess arguments.
 
         Returns:
             Simulated CompletedProcess for coverage failure or pytest success.
@@ -235,6 +251,10 @@ def test_compute_doc_and_test_coverage(
     def fake_pytest_bad(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         """Simulate malformed pytest output.
 
+        Args:
+            *_args: Ignored positional subprocess arguments.
+            **_kwargs: Ignored keyword subprocess arguments.
+
         Returns:
             Simulated CompletedProcess lacking a TOTAL line.
         """
@@ -251,6 +271,10 @@ def test_compute_doc_and_test_coverage(
         *_args: object, **_kwargs: object
     ) -> subprocess.CompletedProcess[str]:
         """Simulate a failing pytest run that still outputs a TOTAL coverage line.
+
+        Args:
+            *_args: Ignored positional subprocess arguments.
+            **_kwargs: Ignored keyword subprocess arguments.
 
         Returns:
             Simulated CompletedProcess with returncode 1 and a TOTAL line.
@@ -333,6 +357,9 @@ def test_cli_main_and_entry_point(
     # RuntimeError during coverage computation returns 1
     def raise_err(_r: Path) -> float:
         """Raise a simulated RuntimeError during coverage calculation.
+
+        Args:
+            _r: Ignored repository root path.
 
         Raises:
             RuntimeError: Always raised to test error handling.

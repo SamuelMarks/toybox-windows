@@ -417,3 +417,136 @@ def test_cmake_target_hygiene_and_no_globals() -> None:
 
     assert "CMAKE_C_STANDARD" not in vagrantfile
     assert "target_compile_features(dosmath PUBLIC c_std_90)" in vagrantfile
+
+
+def test_patched_toybox_llp64_and_ci_safeguards(tmp_path: Path) -> None:
+    """Verify LLP64 source staging, ``arc4random_buf`` hookup, DOS prompt cleanup, and CI guards.
+
+    Args:
+        tmp_path: Pytest temporary directory fixture.
+    """
+    nl = chr(10)
+    tb_dir = _create_mock_toybox_tree(tmp_path)
+    pending_dir = tb_dir / "toys" / "pending"
+    pending_dir.mkdir(parents=True, exist_ok=True)
+
+    orig_lib_h = nl.join(
+        [
+            "struct dirtree {",
+            "  long extra; // place for user to store their stuff (can be pointer)",
+            "};",
+            "",
+        ]
+    )
+    orig_lib_c = nl.join(
+        [
+            "  if (1 < (long)tempfile2zap) unlink(tempfile2zap);",
+            'out+=sprintf(out, "-%02x"+!(0x550&(1<<i)), uuid[i]);',
+            "",
+        ]
+    )
+    orig_port_c = f'  xreadall(fd = xopen("/dev/urandom", O_RDONLY), buf, buflen);{nl}'
+    orig_main_c = f"    if (labs((long)toys.stacktop-(long)&which)>24000) return;{nl}"
+    orig_sed_c = nl.join(
+        [
+            "/* sed.c",
+            'USE_SED(NEWTOY(sed, "e*", TOYFLAG_BIN))',
+            "config SED",
+            '  bool "sed"',
+            "  default y",
+            "*/",
+            "#define FOR_sed",
+            "  command = (void *)(TT.restart ? ((unsigned long)TT.restart)-1",
+            "    : (unsigned long)TT.pattern);",
+            "TT.restart = (void *)(((unsigned long)command->next)+1);",
+            'sprintf(toybuf, "%ld", TT.count);',
+            "",
+        ]
+    )
+    orig_bc_c = nl.join(
+        [
+            "/* bc.c",
+            "USE_BC(NEWTOY(bc, 0, TOYFLAG_BIN))",
+            "config BC",
+            '  bool "bc"',
+            "  default y",
+            "*/",
+            "  s = xmalloc(((unsigned long) ptr) - ((unsigned long) str) + 1);",
+            "",
+        ]
+    )
+    orig_csplit_c = nl.join(
+        [
+            "/* csplit.c",
+            "USE_CSPLIT(NEWTOY(csplit, 0, TOYFLAG_BIN))",
+            "config CSPLIT",
+            '  bool "csplit"',
+            "  default y",
+            "*/",
+            '      } else if (!sscanf(rule,"{%lu}",&TT.btc)) abrt("bad rule");',
+            "",
+        ]
+    )
+
+    (tb_dir / "lib" / "lib.h").write_text(orig_lib_h, encoding="utf-8")
+    (tb_dir / "lib" / "lib.c").write_text(orig_lib_c, encoding="utf-8")
+    (tb_dir / "lib" / "portability.c").write_text(orig_port_c, encoding="utf-8")
+    (tb_dir / "main.c").write_text(orig_main_c, encoding="utf-8")
+    (tb_dir / "toys" / "posix" / "sed.c").write_text(orig_sed_c, encoding="utf-8")
+    (pending_dir / "bc.c").write_text(orig_bc_c, encoding="utf-8")
+    (pending_dir / "csplit.c").write_text(orig_csplit_c, encoding="utf-8")
+
+    out_dir = tmp_path / "gen_llp64"
+    res = subprocess.run(
+        [
+            "cmake",
+            f"-DTOYBOX_DIR={tb_dir}",
+            f"-DOUT_DIR={out_dir}",
+            "-P",
+            str(CMAKE_SCRIPT),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+
+    # Upstream synthetic source files remain 100% unmodified
+    assert (tb_dir / "lib" / "lib.h").read_text(encoding="utf-8") == orig_lib_h
+    assert (tb_dir / "lib" / "portability.c").read_text(encoding="utf-8") == orig_port_c
+    assert (tb_dir / "toys" / "posix" / "sed.c").read_text(encoding="utf-8") == orig_sed_c
+
+    patched = out_dir / "patched_toybox"
+    assert "intptr_t extra;" in (patched / "lib" / "lib.h").read_text(encoding="utf-8")
+    patched_lib_c = (patched / "lib" / "lib.c").read_text(encoding="utf-8")
+    assert "(uintptr_t)tempfile2zap" in patched_lib_c
+    assert "(unsigned char)uuid[i]" in patched_lib_c
+    assert "arc4random_buf(buf, buflen);" in (patched / "lib" / "portability.c").read_text(
+        encoding="utf-8"
+    )
+    assert "intptr_t _sdiff" in (patched / "main.c").read_text(encoding="utf-8")
+    patched_sed = (patched / "toys" / "posix" / "sed.c").read_text(encoding="utf-8")
+    assert "(uintptr_t)TT.restart" in patched_sed
+    assert "(uintptr_t)TT.pattern" in patched_sed
+    assert "(uintptr_t)command->next" in patched_sed
+    assert "(uintptr_t) ptr" in (patched / "toys" / "pending" / "bc.c").read_text(encoding="utf-8")
+    assert "TT.btc = (size_t)_btc_ul;" in (patched / "toys" / "pending" / "csplit.c").read_text(
+        encoding="utf-8"
+    )
+
+    cmake_lists = (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert "/we4311" in cmake_lists and "/we4312" in cmake_lists
+    assert "/wd4311" not in cmake_lists and "/wd4312" not in cmake_lists
+    assert r"s.match?(/\\A[A-Za-z](?::[^>]*>|:|>)[ \\t]*\\z/)" in cmake_lists
+    assert "-4[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[89abAB]" in cmake_lists
+
+    ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true" in ci_yml
+    assert "actions/cache@v4" not in ci_yml
+    assert ci_yml.count("if errorlevel 1 exit /b %errorlevel%") == 4
+    assert "$PSNativeCommandUseErrorActionPreference = $true" in ci_yml
+    assert "winget install --id NSIS.NSIS" in ci_yml
+
+    release_bat = (REPO_ROOT / "release.bat").read_bytes()
+    assert b"\t" not in release_bat
+    assert b"Release\\toybox.exe" in release_bat

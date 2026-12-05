@@ -606,9 +606,21 @@ module MSDOSOpenWatcomCI
         captured = +""
         exit_code = comm.execute(run_line, error_check: false) do |_type, data|
           captured << data
-          $stdout.print(data)
-          $stdout.flush
         end
+        cleaned = captured.gsub("\r\n", "\n")
+                          .lines
+                          .reject do |ln|
+                            s = ln.chomp
+                            unprompted = s.sub(/\A[A-Za-z](?::[^>]*>|:|>)[ \t]*/, "")
+                            ln.include?("DOS/32A warning (9004)") ||
+                              s.match?(/\A[A-Za-z](?::[^>]*>|:|>)[ \t]*\z/) ||
+                              unprompted == run_line ||
+                              unprompted.start_with?("ECHO ===EXIT_")
+                          end
+                          .join
+                          .sub(/\A\n+/, "")
+        $stdout.print(cleaned)
+        $stdout.flush
         if captured.include?("DOS/32A fatal") || captured.include?("DOS/32A run-time")
           exit(1)
         end

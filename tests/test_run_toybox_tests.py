@@ -36,6 +36,10 @@ def test_run_applet_success_and_failure(
     def fake_run_ok(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
         """Return a simulated successful CompletedProcess.
 
+        Args:
+            *_args: Ignored positional subprocess arguments.
+            **_kwargs: Ignored keyword subprocess arguments.
+
         Returns:
             CompletedProcess with returncode 0.
         """
@@ -47,6 +51,10 @@ def test_run_applet_success_and_failure(
 
     def fake_run_fail(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
         """Return a simulated failing CompletedProcess.
+
+        Args:
+            *_args: Ignored positional subprocess arguments.
+            **_kwargs: Ignored keyword subprocess arguments.
 
         Returns:
             CompletedProcess with returncode 1.
@@ -102,7 +110,7 @@ def test_run_functional_suite_and_cli(
             "uniq": NL_B.join([b"apple", b"banana", b"cherry", b""]),
             "wc": b"3" + NL_B,
             "grep": b"banana" + CRLF_B,
-            "sed": b"blueberry" + NL_B,
+            "uuidgen": b"550e8400-e29b-41d4-a716-446655440000" + NL_B,
             "tr": b"HELLO" + NL_B,
             "cut": b"two" + NL_B,
             "rev": b"dcba" + NL_B,
@@ -124,6 +132,13 @@ def test_run_functional_suite_and_cli(
             "gzip": b"gzbytes",
             "zcat": b"payload-data" + NL_B,
         }
+        if cmd == "sed":
+            sed_out = (
+                NL_B.join([b"apple", b"apricot", b"banana", b"cherry", b""])
+                if "n;s/apple/apricot/" in args
+                else b"blueberry" + NL_B
+            )
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout=sed_out, stderr=b"")
         if cmd == "base64":
             out = b"toybox-win" if "-d" in args else b"dG95Ym94LXdpbg==" + NL_B
             return subprocess.CompletedProcess(args=args, returncode=0, stdout=out, stderr=b"")

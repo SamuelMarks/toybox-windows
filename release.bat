@@ -39,9 +39,13 @@ if errorlevel 1 exit /b 1
 echo Packaging with CPack...
 cd %BUILD_DIR%
 cpack -C Release -G ZIP -D CPACK_PACKAGE_FILE_NAME=toybox-0.8.15-X64
+if errorlevel 1 exit /b 1
 cpack -C Release -G NSIS -D CPACK_PACKAGE_FILE_NAME=toybox-0.8.15-X64-setup
+if errorlevel 1 exit /b 1
 cpack -C Release -G WIX -D CPACK_PACKAGE_FILE_NAME=toybox-0.8.15-X64
-copy /y Release	oybox.exe toybox-0.8.15-X64.exe >nul
+if errorlevel 1 exit /b 1
+copy /y Release\toybox.exe toybox-0.8.15-X64.exe >nul
+if errorlevel 1 exit /b 1
 cd ..
 
 echo Build and packaging complete!

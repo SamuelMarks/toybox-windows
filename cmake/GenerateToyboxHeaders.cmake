@@ -12,6 +12,7 @@
 #   6. generated/help.h
 #   7. sys/*.h, pty.h, utmpx.h, shadow.h, sched.h portable stub headers
 #   8. enabled_sources.cmake
+#   9. patched_toybox/* (LLP64 uintptr_t/intptr_t & arc4random_buf staged sources)
 #
 # Also provides toybox_ensure_source() for shallow HTTPS fetching of upstream
 # Toybox with multi-mirror fallback.
@@ -1439,6 +1440,204 @@ function(_tb_generate_help_h TOYBOX_DIR OUT_HELP_VAR)
 endfunction()
 
 # -----------------------------------------------------------------------------
+# Internal Helper: Patch upstream Toybox LP64 & /dev/urandom assumptions in memory
+# -----------------------------------------------------------------------------
+function(_tb_patch_toybox_source_content REL_PATH IN_CONTENT OUT_CONTENT_VAR)
+    set(_c "${IN_CONTENT}")
+    set(_win_dos_cond "defined(_WIN32) || defined(_MSC_VER) || defined(__WATCOMC__) || defined(__DOS__) || defined(__MSDOS__)")
+
+    if("${REL_PATH}" STREQUAL "lib/lib.h")
+        string(REPLACE
+            "  long extra; // place for user to store their stuff (can be pointer)"
+            "  intptr_t extra; // place for user to store their stuff (can be pointer)"
+            _c "${_c}"
+        )
+    elseif("${REL_PATH}" STREQUAL "lib/lib.c")
+        string(REPLACE
+            "  if (1 < (long)tempfile2zap) unlink(tempfile2zap);"
+            "  if (1 < (uintptr_t)tempfile2zap) unlink(tempfile2zap);"
+            _c "${_c}"
+        )
+        string(REPLACE
+            "out+=sprintf(out, ${_TB_DQ}-%02x${_TB_DQ}+!(0x550&(1<<i)), uuid[i]);"
+            "out+=sprintf(out, ${_TB_DQ}-%02x${_TB_DQ}+!(0x550&(1<<i)), (unsigned char)uuid[i]);"
+            _c "${_c}"
+        )
+    elseif("${REL_PATH}" STREQUAL "lib/portability.c")
+        string(CONCAT _rng_rep
+            "#if ${_win_dos_cond}${_TB_NL}"
+            "  {${_TB_NL}"
+            "    extern void arc4random_buf(void *, size_t);${_TB_NL}"
+            "    (void)fd;${_TB_NL}"
+            "    arc4random_buf(buf, buflen);${_TB_NL}"
+            "    return;${_TB_NL}"
+            "  }${_TB_NL}"
+            "#endif${_TB_NL}"
+            "  xreadall(fd = xopen(${_TB_DQ}/dev/urandom${_TB_DQ}, O_RDONLY), buf, buflen);"
+        )
+        string(REPLACE
+            "  xreadall(fd = xopen(${_TB_DQ}/dev/urandom${_TB_DQ}, O_RDONLY), buf, buflen);"
+            "${_rng_rep}"
+            _c "${_c}"
+        )
+    elseif("${REL_PATH}" STREQUAL "main.c")
+        string(CONCAT _stack_rep
+            "    {${_TB_NL}"
+            "      intptr_t _sdiff = (intptr_t)toys.stacktop - (intptr_t)&which;${_TB_NL}"
+            "      if (_sdiff > 24000 || _sdiff < -24000) return;${_TB_NL}"
+            "    }"
+        )
+        string(REPLACE
+            "    if (labs((long)toys.stacktop-(long)&which)>24000) return;"
+            "${_stack_rep}"
+            _c "${_c}"
+        )
+    elseif("${REL_PATH}" STREQUAL "toys/posix/sed.c")
+        string(REPLACE
+            "  command = (void *)(TT.restart ? ((unsigned long)TT.restart)-1${_TB_NL}    : (unsigned long)TT.pattern);"
+            "  command = (void *)(TT.restart ? ((uintptr_t)TT.restart)-1${_TB_NL}    : (uintptr_t)TT.pattern);"
+            _c "${_c}"
+        )
+        string(REPLACE
+            "TT.restart = (void *)(((unsigned long)command->next)+1);"
+            "TT.restart = (void *)(((uintptr_t)command->next)+1);"
+            _c "${_c}"
+        )
+        string(REPLACE
+            "sprintf(toybuf, ${_TB_DQ}%ld${_TB_DQ}, TT.count);"
+            "sprintf(toybuf, ${_TB_DQ}%ld${_TB_DQ}, (long)TT.count);"
+            _c "${_c}"
+        )
+    elseif("${REL_PATH}" STREQUAL "toys/posix/ls.c")
+        string(REPLACE
+            "if (CFG_TOYBOX_LSM_NONE || !new->extra) new->extra = (long)xstrdup(${_TB_DQ}?${_TB_DQ});"
+            "if (CFG_TOYBOX_LSM_NONE || !new->extra) new->extra = (intptr_t)xstrdup(${_TB_DQ}?${_TB_DQ});"
+            _c "${_c}"
+        )
+        string(CONCAT _zprint_old
+            "static void zprint(int zap, char *pat, int len, unsigned long arg)${_TB_NL}"
+            "{${_TB_NL}"
+            "  char tmp[32];${_TB_NL}${_TB_NL}"
+            "  sprintf(tmp, ${_TB_DQ}%%*%s${_TB_DQ}, zap ? ${_TB_DQ}s${_TB_DQ} : pat);${_TB_NL}"
+            "  if (zap && pat[strlen(pat)-1]==' ') strcat(tmp, ${_TB_DQ} ${_TB_DQ});${_TB_NL}"
+            "  printf(tmp, len, zap ? (unsigned long)${_TB_DQ}?${_TB_DQ} : arg);${_TB_NL}"
+            "}"
+        )
+        string(CONCAT _zprint_new
+            "static void zprint(int zap, char *pat, int len, uintptr_t arg)${_TB_NL}"
+            "{${_TB_NL}"
+            "  char tmp[32];${_TB_NL}${_TB_NL}"
+            "  sprintf(tmp, ${_TB_DQ}%%*%s${_TB_DQ}, zap ? ${_TB_DQ}s${_TB_DQ} : pat);${_TB_NL}"
+            "  if (zap && pat[strlen(pat)-1]==' ') strcat(tmp, ${_TB_DQ} ${_TB_DQ});${_TB_NL}"
+            "  if (zap || pat[0]=='s') printf(tmp, len, zap ? ${_TB_DQ}?${_TB_DQ} : (char *)arg);${_TB_NL}"
+            "  else printf(tmp, len, (unsigned long)arg);${_TB_NL}"
+            "}"
+        )
+        string(REPLACE "${_zprint_old}" "${_zprint_new}" _c "${_c}")
+        string(REPLACE "(unsigned long)tmp)" "(uintptr_t)tmp)" _c "${_c}")
+        string(REPLACE "(unsigned long)dt->symlink)" "(uintptr_t)dt->symlink)" _c "${_c}")
+    elseif("${REL_PATH}" STREQUAL "toys/posix/find.c")
+        string(REPLACE
+            "        char *fmt, *ff, next[32], buf[64], ch;${_TB_NL}        long ll;"
+            "        char *fmt, *ff, next[32], buf[64], ch;${_TB_NL}        intptr_t ll;"
+            _c "${_c}"
+        )
+        string(REPLACE "ll = (long)" "ll = (intptr_t)" _c "${_c}")
+        string(REPLACE "? (long)ff : (long)${_TB_DQ}?${_TB_DQ}" "? (intptr_t)ff : (intptr_t)${_TB_DQ}?${_TB_DQ}" _c "${_c}")
+        string(REPLACE
+            "              printf(next, ll);"
+            "              if (next[len] == 's') printf(next, (char *)ll); else printf(next, (int)ll);"
+            _c "${_c}"
+        )
+    elseif("${REL_PATH}" STREQUAL "toys/posix/tsort.c")
+        string(REPLACE "  unsigned long sigh;" "  uintptr_t sigh;" _c "${_c}")
+        string(REPLACE
+            "  sigh = ((unsigned long)keep)-sizeof(*keep);"
+            "  sigh = ((uintptr_t)keep)-sizeof(*keep);"
+            _c "${_c}"
+        )
+    elseif("${REL_PATH}" STREQUAL "toys/posix/xargs.c")
+        string(REPLACE
+            "      if ((unsigned long)data <= 2) data = 0;"
+            "      if ((uintptr_t)data <= 2) data = 0;"
+            _c "${_c}"
+        )
+    elseif("${REL_PATH}" STREQUAL "toys/pending/bc.c")
+        string(REPLACE
+            "  s = xmalloc(((unsigned long) ptr) - ((unsigned long) str) + 1);"
+            "  s = xmalloc(((uintptr_t) ptr) - ((uintptr_t) str) + 1);"
+            _c "${_c}"
+        )
+    elseif("${REL_PATH}" STREQUAL "toys/pending/csplit.c")
+        string(CONCAT _csplit_rep
+            "      } else {${_TB_NL}"
+            "        unsigned long _btc_ul = 0;${_TB_NL}"
+            "        if (!sscanf(rule,${_TB_DQ}{%lu}${_TB_DQ},&_btc_ul)) abrt(${_TB_DQ}bad rule${_TB_DQ});${_TB_NL}"
+            "        TT.btc = (size_t)_btc_ul;${_TB_NL}"
+            "      }"
+        )
+        string(REPLACE
+            "      } else if (!sscanf(rule,${_TB_DQ}{%lu}${_TB_DQ},&TT.btc)) abrt(${_TB_DQ}bad rule${_TB_DQ});"
+            "${_csplit_rep}"
+            _c "${_c}"
+        )
+    endif()
+
+    set(${OUT_CONTENT_VAR} "${_c}" PARENT_SCOPE)
+endfunction()
+
+# -----------------------------------------------------------------------------
+# Internal Helper: Stage patched Toybox headers and sources into PATCHED_DIR
+# -----------------------------------------------------------------------------
+function(_tb_stage_patched_sources TOYBOX_DIR PATCHED_DIR REL_SOURCES OUT_ABS_SOURCES_VAR)
+    set(_patched_targets
+        "lib/lib.h"
+        "lib/lib.c"
+        "lib/portability.c"
+        "main.c"
+        "toys/posix/sed.c"
+        "toys/posix/ls.c"
+        "toys/posix/find.c"
+        "toys/posix/tsort.c"
+        "toys/posix/xargs.c"
+        "toys/pending/bc.c"
+        "toys/pending/csplit.c"
+    )
+
+    set(_hdr_rels "toys.h" "lib/lib.h" "lib/lsm.h" "lib/portability.h" "lib/toyflags.h")
+    foreach(_hrel IN LISTS _hdr_rels)
+        if(EXISTS "${TOYBOX_DIR}/${_hrel}")
+            list(FIND _patched_targets "${_hrel}" _pidx)
+            if(_pidx EQUAL -1)
+                configure_file("${TOYBOX_DIR}/${_hrel}" "${PATCHED_DIR}/${_hrel}" COPYONLY)
+            else()
+                file(READ "${TOYBOX_DIR}/${_hrel}" _hraw)
+                string(REPLACE "${_TB_CR}${_TB_NL}" "${_TB_NL}" _hraw "${_hraw}")
+                _tb_patch_toybox_source_content("${_hrel}" "${_hraw}" _hpatched)
+                toybox_write_var_if_different("${PATCHED_DIR}/${_hrel}" _hpatched)
+            endif()
+        endif()
+    endforeach()
+
+    set(_staged_sources "")
+    foreach(_srel IN LISTS REL_SOURCES)
+        set(_dest "${PATCHED_DIR}/${_srel}")
+        list(FIND _patched_targets "${_srel}" _pidx)
+        if(_pidx EQUAL -1)
+            configure_file("${TOYBOX_DIR}/${_srel}" "${_dest}" COPYONLY)
+        else()
+            file(READ "${TOYBOX_DIR}/${_srel}" _sraw)
+            string(REPLACE "${_TB_CR}${_TB_NL}" "${_TB_NL}" _sraw "${_sraw}")
+            _tb_patch_toybox_source_content("${_srel}" "${_sraw}" _spatched)
+            toybox_write_var_if_different("${_dest}" _spatched)
+        endif()
+        list(APPEND _staged_sources "${_dest}")
+    endforeach()
+
+    set(${OUT_ABS_SOURCES_VAR} "${_staged_sources}" PARENT_SCOPE)
+endfunction()
+
+# -----------------------------------------------------------------------------
 # toybox_generate_build_files(
 #   TOYBOX_DIR <dir>
 #   OUT_DIR <dir>
@@ -1596,12 +1795,10 @@ function(toybox_generate_build_files)
     string(APPEND _cmake_text "${_TB_NL}")
     toybox_write_var_if_different("${_out_abs}/enabled_sources.cmake" _cmake_text)
 
+    _tb_stage_patched_sources("${_tb_abs}" "${_out_abs}/patched_toybox" "${_all_rel_sources}" _staged_abs_sources)
+
     if(ARG_OUT_SOURCES_VAR)
-        set(_abs_sources "")
-        foreach(_rel IN LISTS _all_rel_sources)
-            list(APPEND _abs_sources "${_tb_abs}/${_rel}")
-        endforeach()
-        set(${ARG_OUT_SOURCES_VAR} "${_abs_sources}" PARENT_SCOPE)
+        set(${ARG_OUT_SOURCES_VAR} "${_staged_abs_sources}" PARENT_SCOPE)
     endif()
 endfunction()
 

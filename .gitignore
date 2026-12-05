@@ -9,6 +9,7 @@ _CPack_Packages/
 *.msi
 *.zip
 *.exe
+.vagrant
 .vagrant/
 .watcom/
 

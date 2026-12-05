@@ -26,6 +26,7 @@ on:
 
 env:
   msdos_testing: true
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 permissions:
   contents: write
@@ -86,8 +87,12 @@ jobs:
       - name: Install Python QA & Coverage Tooling
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install pytest pytest-cov mypy ruff interrogate pre-commit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -96,56 +101,125 @@ jobs:
         shell: cmd
         run: |
           cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DFETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC=auto-win-msvc
+          if errorlevel 1 exit /b %errorlevel%
 
       - name: Build toybox
         shell: cmd
         run: |
           cmake --build build --config Release
+          if errorlevel 1 exit /b %errorlevel%
 
       - name: Test toybox (CTest)
         shell: cmd
         run: |
           ctest --test-dir build -C Release --output-on-failure
+          if errorlevel 1 exit /b %errorlevel%
           build\Release\toybox.exe --version
+          if errorlevel 1 exit /b %errorlevel%
 
       - name: Run Python Static Analysis and Unit Tests on Windows
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           ruff check scripts tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ruff format --check scripts tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           interrogate --fail-under=100 -vv scripts tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           mypy --strict scripts tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pytest --no-cov
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:SKIP = "pytest-coverage,test-coverage-shield,build-msdos,test-msdos"
           pre-commit run --all-files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install NSIS
         shell: pwsh
         run: |
-          choco install nsis -y
-          $nsisPath = if (Test-Path "${env:ProgramFiles(x86)}\NSIS") { "${env:ProgramFiles(x86)}\NSIS" } else { "$env:ProgramFiles\NSIS" }
+          $ErrorActionPreference = "Stop"
+          $existingMakensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          $nsisCandidates = @(
+            "${env:ProgramFiles(x86)}\NSIS",
+            "$env:ProgramFiles\NSIS",
+            "$env:LocalAppData\Programs\NSIS"
+          )
+          $nsisPath = $nsisCandidates | Where-Object { Test-Path "$_\makensis.exe" } | Select-Object -First 1
+          if (-not $nsisPath -and $existingMakensis) {
+            $nsisPath = Split-Path -Parent $existingMakensis.Source
+          }
+          if (-not $nsisPath) {
+            $installed = $false
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              choco install nsis -y --no-progress
+              if ($LASTEXITCODE -eq 0) {
+                $installed = $true
+                break
+              }
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+            if (-not $installed) {
+              winget install --id NSIS.NSIS -e --silent --accept-package-agreements --accept-source-agreements
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            $nsisPath = $nsisCandidates | Where-Object { Test-Path "$_\makensis.exe" } | Select-Object -First 1
+            if (-not $nsisPath) {
+              $foundMakensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+              if ($foundMakensis) {
+                $nsisPath = Split-Path -Parent $foundMakensis.Source
+              }
+            }
+          }
+          if (-not $nsisPath -or -not (Test-Path "$nsisPath\makensis.exe")) {
+            Write-Error "makensis.exe not found after NSIS installation"
+            exit 1
+          }
           echo "$nsisPath" >> $env:GITHUB_PATH
           & "$nsisPath\makensis.exe" /VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install WiX Toolset
         shell: pwsh
         run: |
-          if (-not ($env:WIX -and (Test-Path "$env:WIX\bin\candle.exe")) -and -not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
-            choco install wixtoolset -y
+          $ErrorActionPreference = "Stop"
+          $existingCandle = Get-Command candle.exe -ErrorAction SilentlyContinue
+          if (-not ($env:WIX -and (Test-Path "$env:WIX\bin\candle.exe")) -and -not $existingCandle) {
+            $wixInstalled = $false
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              choco install wixtoolset -y --no-progress
+              if ($LASTEXITCODE -eq 0) {
+                $wixInstalled = $true
+                break
+              }
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+            if (-not $wixInstalled) {
+              Write-Error "Failed to install WiX Toolset via Chocolatey"
+              exit 1
+            }
+            $existingCandle = Get-Command candle.exe -ErrorAction SilentlyContinue
           }
           $wixBin = if ($env:WIX -and (Test-Path "$env:WIX\bin\candle.exe")) {
             "$env:WIX\bin"
+          } elseif ($existingCandle) {
+            Split-Path -Parent $existingCandle.Source
           } else {
-            (Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset*\bin\candle.exe", "$env:ProgramFiles\WiX Toolset*\bin\candle.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).DirectoryName
+            (Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset*\bin\candle.exe", "$env:ProgramFiles\WiX Toolset*\bin\candle.exe", "$env:ProgramData\chocolatey\lib\wixtoolset\tools\candle.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).DirectoryName
           }
-          if ($wixBin) {
-            echo "$wixBin" >> $env:GITHUB_PATH
-            & "$wixBin\candle.exe" -? | Select-Object -First 1
+          if (-not $wixBin -or -not (Test-Path "$wixBin\candle.exe")) {
+            Write-Error "candle.exe not found after WiX Toolset installation"
+            exit 1
           }
+          echo "$wixBin" >> $env:GITHUB_PATH
+          & "$wixBin\candle.exe" -? | Select-Object -First 1
 
       - name: Package with CPack
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $version = if ($env:GITHUB_REF -like "refs/tags/*") {
             $env:GITHUB_REF_NAME -replace '^v', ''
           } else {
@@ -156,8 +230,11 @@ jobs:
           $setupFileName = "toybox-$version-$($env:RUNNER_ARCH)-setup"
           Push-Location build
           cpack -C Release -G ZIP -D "CPACK_PACKAGE_VERSION=$pkgVersion" -D "CPACK_PACKAGE_FILE_NAME=$fileName"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cpack -C Release -G NSIS -D "CPACK_PACKAGE_VERSION=$pkgVersion" -D "CPACK_PACKAGE_FILE_NAME=$setupFileName"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cpack -C Release -G WIX -D "CPACK_PACKAGE_VERSION=$pkgVersion" -D "CPACK_PACKAGE_FILE_NAME=$fileName"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item "Release\toybox.exe" -Destination "$fileName.exe" -Force
           Pop-Location
 
@@ -379,13 +456,13 @@ jobs:
             ca-certificates
 
       - name: Cache OpenWatcom v2 Toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/watcom-cache
           key: c-ci-openwatcom-v2-${{ runner.os }}-${{ runner.arch }}
 
       - name: Cache Bento DOS Base Images & Compiled Stages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/bento/builds
           key: c-ci-bento-dos-v2-${{ env.BENTO_HEAD_SHA }}-${{ matrix.os_target }}

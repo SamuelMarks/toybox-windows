@@ -161,6 +161,7 @@ if(WIN32 OR MSVC OR MINGW OR TOYBOX_TARGET_DOS OR NOT DEFINED AUTO_WIN_MSVC_DIR)
                 -bt=dos
                 -mf
                 -3r
+                -zq
                 $<$<CONFIG:Debug>:-d0>
             )
         endif()
@@ -264,7 +265,10 @@ else()
     set(TOYBOX_SOURCES ${TOYBOX_RAW_SOURCES})
 endif()
 
-list(APPEND TOYBOX_INCLUDE_DIRS "${TOYBOX_SOURCE_DIR}")
+list(APPEND TOYBOX_INCLUDE_DIRS
+    "${TOYBOX_GENERATED_DIR}/patched_toybox"
+    "${TOYBOX_SOURCE_DIR}"
+)
 
 # -----------------------------------------------------------------------------
 # 5. Executable Target, Include Directories, and Platform Target Options
@@ -298,7 +302,8 @@ if(MSVC)
     )
     target_compile_options(toybox PRIVATE
         /utf-8
-        /wd4018 /wd4090 /wd4101 /wd4113 /wd4146 /wd4244 /wd4267 /wd4311 /wd4312 /wd4996
+        /we4311 /we4312
+        /wd4018 /wd4090 /wd4101 /wd4113 /wd4146 /wd4244 /wd4267 /wd4996
     )
     if(EXISTS "${_awm_configure_h}")
         target_compile_options(toybox PRIVATE "/FI${_awm_configure_h}")
@@ -345,10 +350,11 @@ static __inline size_t _tb_strnlen(const char *s, size_t maxlen) {
         -bt=dos
         -mf
         -3r
+        -zq
         -za99
         $<$<CONFIG:Debug>:-d0>
         "-fi=${_tb_watcom_preinc}"
-        -wcd=107 -wcd=1178 -wcd=1179 -wcd=124 -wcd=136 -wcd=201 -wcd=202
+        -wcd=107 -wcd=1178 -wcd=1179 -wcd=124 -wcd=136 -wcd=201 -wcd=202 -wcd=303
     )
     target_link_options(toybox PRIVATE
         "SHELL:option stack=65536"
@@ -535,7 +541,14 @@ begin
   end
   cleaned = captured.gsub(\"\\r\\n\", \"\\n\")
                     .lines
-                    .reject { |ln| ln.include?(\"DOS/32A warning (9004)\") }
+                    .reject do |ln|
+                      s = ln.chomp
+                      unprompted = s.sub(/\\A[A-Za-z](?::[^>]*>|:|>)[ \\t]*/, \"\")
+                      ln.include?(\"DOS/32A warning (9004)\") ||
+                        s.match?(/\\A[A-Za-z](?::[^>]*>|:|>)[ \\t]*\\z/) ||
+                        unprompted == run_line ||
+                        unprompted.start_with?(\"ECHO ===EXIT_\")
+                    end
                     .join
                     .sub(/\\A\\n+/, \"\")
   \$stdout.print(cleaned)
@@ -557,7 +570,7 @@ endif()
 if(BUILD_TESTING)
     string(ASCII 92 _TB_BS)
     add_test(NAME toybox_version COMMAND toybox --version)
-    set_tests_properties(toybox_version PROPERTIES PASS_REGULAR_EXPRESSION "toybox 0${_TB_BS}.8${_TB_BS}.15")
+    set_tests_properties(toybox_version PROPERTIES PASS_REGULAR_EXPRESSION "^toybox 0${_TB_BS}.8${_TB_BS}.15")
 
     add_test(NAME toybox_list COMMAND toybox)
     set_tests_properties(toybox_list PROPERTIES PASS_REGULAR_EXPRESSION "echo.*grep.*sed.*tar")
@@ -566,10 +579,10 @@ if(BUILD_TESTING)
     set_tests_properties(toybox_help_echo PROPERTIES PASS_REGULAR_EXPRESSION "usage: echo")
 
     add_test(NAME toybox_echo COMMAND toybox echo "hello toybox-windows")
-    set_tests_properties(toybox_echo PROPERTIES PASS_REGULAR_EXPRESSION "hello toybox-windows")
+    set_tests_properties(toybox_echo PROPERTIES PASS_REGULAR_EXPRESSION "^hello toybox-windows")
 
     add_test(NAME toybox_printf COMMAND toybox printf "%s-%04d" "item" 42)
-    set_tests_properties(toybox_printf PROPERTIES PASS_REGULAR_EXPRESSION "item-0042")
+    set_tests_properties(toybox_printf PROPERTIES PASS_REGULAR_EXPRESSION "^item-0042")
 
     add_test(NAME toybox_true COMMAND toybox true)
 
@@ -579,7 +592,7 @@ if(BUILD_TESTING)
     set_tests_properties(toybox_expr_math PROPERTIES PASS_REGULAR_EXPRESSION "^13")
 
     add_test(NAME toybox_seq COMMAND toybox seq 1 3)
-    set_tests_properties(toybox_seq PROPERTIES PASS_REGULAR_EXPRESSION "1.*2.*3")
+    set_tests_properties(toybox_seq PROPERTIES PASS_REGULAR_EXPRESSION "^1[\r\n]+2[\r\n]+3")
 
     add_test(NAME toybox_basename COMMAND toybox basename /usr/local/bin/toybox.exe .exe)
     set_tests_properties(toybox_basename PROPERTIES PASS_REGULAR_EXPRESSION "^toybox")
@@ -588,7 +601,7 @@ if(BUILD_TESTING)
     set_tests_properties(toybox_dirname PROPERTIES PASS_REGULAR_EXPRESSION "^/usr/local/bin")
 
     add_test(NAME toybox_factor COMMAND toybox factor 42)
-    set_tests_properties(toybox_factor PROPERTIES PASS_REGULAR_EXPRESSION "42: 2 3 7")
+    set_tests_properties(toybox_factor PROPERTIES PASS_REGULAR_EXPRESSION "^42: 2 3 7")
 
     add_test(NAME toybox_uname COMMAND toybox uname)
 
@@ -597,7 +610,7 @@ if(BUILD_TESTING)
     add_test(NAME toybox_pwd COMMAND toybox pwd)
 
     add_test(NAME toybox_uuidgen COMMAND toybox uuidgen)
-    set_tests_properties(toybox_uuidgen PROPERTIES PASS_REGULAR_EXPRESSION "[0-9a-fA-F-]+")
+    set_tests_properties(toybox_uuidgen PROPERTIES PASS_REGULAR_EXPRESSION "^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-4[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[89abAB][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]")
 
     add_test(NAME toybox_awk COMMAND toybox awk "BEGIN { print 21 * 2 }")
     set_tests_properties(toybox_awk PROPERTIES PASS_REGULAR_EXPRESSION "^42")

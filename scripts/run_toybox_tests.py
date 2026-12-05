@@ -8,6 +8,7 @@ compression/archives, filesystem operations, and mathematical utilities.
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,9 @@ from pathlib import Path
 
 NL_B: bytes = bytes([10])
 CRLF_B: bytes = bytes([13, 10])
+UUID_V4_RE: re.Pattern[str] = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+)
 
 
 def run_applet(
@@ -110,6 +114,14 @@ def run_functional_suite(
 
     sed_out = _run(["sed", "s/banana/blueberry/"], stdin_data=grep_out).stdout.replace(CRLF_B, NL_B)
     assert sed_out == b"blueberry" + NL_B
+
+    sed_next_out = _run(["sed", "n;s/apple/apricot/"], stdin_data=sorted_out).stdout.replace(
+        CRLF_B, NL_B
+    )
+    assert sed_next_out == NL_B.join([b"apple", b"apricot", b"banana", b"cherry", b""])
+
+    uuid_out = _run(["uuidgen"]).stdout.decode("utf-8").strip().lower()
+    assert UUID_V4_RE.fullmatch(uuid_out) is not None, f"Invalid v4 UUID: {uuid_out}"
 
     tr_out = _run(["tr", "a-z", "A-Z"], stdin_data=b"hello" + NL_B).stdout.replace(CRLF_B, NL_B)
     assert tr_out == b"HELLO" + NL_B
