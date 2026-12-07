@@ -130,7 +130,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           mypy --strict scripts tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pytest --no-cov
+          pytest --cov=scripts --cov=tests --cov-branch --cov-fail-under=100
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:SKIP = "pytest-coverage,test-coverage-shield,build-msdos,test-msdos"
           pre-commit run --all-files
@@ -140,6 +140,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
           $existingMakensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
           $nsisCandidates = @(
             "${env:ProgramFiles(x86)}\NSIS",
@@ -184,6 +185,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
           $existingCandle = Get-Command candle.exe -ErrorAction SilentlyContinue
           if (-not ($env:WIX -and (Test-Path "$env:WIX\bin\candle.exe")) -and -not $existingCandle) {
             $wixInstalled = $false

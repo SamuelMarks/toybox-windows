@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -13,6 +14,23 @@ from scripts.update_coverage_shields import build_clean_git_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CMAKE_SCRIPT = REPO_ROOT / "cmake" / "GenerateToyboxHeaders.cmake"
+
+
+def _rmtree_readonly_safe(root: Path) -> None:
+    """Recursively delete ``root``, clearing read-only bits on nested paths first.
+
+    Git marks loose object and pack files under ``.git/objects/`` as read-only
+    (``0o444`` / ``FILE_ATTRIBUTE_READONLY``). On Windows NTFS, ``DeleteFileW``
+    (invoked by ``shutil.rmtree``) raises ``PermissionError`` (``WinError 5``)
+    unless write permission (``stat.S_IWRITE``) is restored prior to unlinking.
+
+    Args:
+        root: Directory tree to remove recursively.
+    """
+    root.chmod(root.stat().st_mode | stat.S_IWRITE)
+    for entry in root.rglob("*"):
+        entry.chmod(entry.stat().st_mode | stat.S_IWRITE)
+    shutil.rmtree(root)
 
 
 def _create_mock_toybox_tree(root: Path) -> Path:
@@ -375,7 +393,10 @@ def test_auto_win_msvc_tracks_latest_master(
     assert res3.returncode == 0, res3.stderr
     assert _git(fetched_dir, "rev-parse", "HEAD") == sha3
     assert sentinel_index.read_text(encoding="utf-8") == "UNTOUCHED"
-    shutil.rmtree(build_dir)
+    _rmtree_readonly_safe(build_dir)
+    _rmtree_readonly_safe(awm_remote)
+    assert not build_dir.exists()
+    assert not awm_remote.exists()
 
 
 def test_cmake_target_hygiene_and_no_globals() -> None:
@@ -550,3 +571,39 @@ def test_patched_toybox_llp64_and_ci_safeguards(tmp_path: Path) -> None:
     release_bat = (REPO_ROOT / "release.bat").read_bytes()
     assert b"\t" not in release_bat
     assert b"Release\\toybox.exe" in release_bat
+
+
+def test_rmtree_readonly_safe_and_no_raw_rmtree(tmp_path: Path) -> None:
+    """Verify ``_rmtree_readonly_safe`` removes read-only Git object trees and forbid raw calls.
+
+    Args:
+        tmp_path: Pytest temporary directory fixture.
+    """
+    ro_root = tmp_path / "ro_git_tree"
+    ro_obj_dir = ro_root / ".git" / "objects" / "0b"
+    ro_obj_dir.mkdir(parents=True)
+    ro_obj_file = ro_obj_dir / "5aef289413716c685711d9ce8e648598353e7c"
+    ro_obj_file.write_bytes(b"immutable-git-loose-object")
+
+    ro_obj_file.chmod(stat.S_IREAD)
+    ro_obj_dir.chmod(stat.S_IREAD | stat.S_IEXEC)
+    ro_root.chmod(stat.S_IREAD | stat.S_IEXEC)
+    assert (ro_obj_file.stat().st_mode & stat.S_IWRITE) == 0
+
+    _rmtree_readonly_safe(ro_root)
+    assert not ro_root.exists()
+
+    rmtree_call = "shutil." + "rmtree("
+    this_file = Path(__file__).resolve()
+    rmtree_files = [
+        py_file.resolve()
+        for folder in ("scripts", "tests")
+        for py_file in (REPO_ROOT / folder).glob("*.py")
+        for line in py_file.read_text(encoding="utf-8").splitlines()
+        if rmtree_call in line
+    ]
+    assert rmtree_files == [this_file]
+    assert this_file.read_text(encoding="utf-8").count(rmtree_call) == 1
+
+    ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert ci_yml.count("pytest --cov=scripts --cov=tests --cov-branch --cov-fail-under=100") == 2
