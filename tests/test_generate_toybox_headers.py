@@ -285,7 +285,7 @@ def test_auto_win_msvc_tracks_latest_master(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify ``auto-win-msvc`` is unpinned and reconfigures always pull latest ``master``.
+    """Verify certified ``auto-win-msvc`` default ref and ``master`` tracking on reconfigure.
 
     Args:
         tmp_path: Pytest temporary directory fixture.
@@ -298,7 +298,7 @@ def test_auto_win_msvc_tracks_latest_master(
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "outer_git_dir"))
 
     cmake_lists = (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
-    assert 'set(AUTO_WIN_MSVC_GIT_TAG "origin/master"' in cmake_lists
+    assert 'set(AUTO_WIN_MSVC_GIT_TAG "7c663269c7d511fc4a0f3e33bd6a20d6fde66a55"' in cmake_lists
     assert "FETCHCONTENT_UPDATES_DISCONNECTED_AUTO_WIN_MSVC OFF" in cmake_lists
     assert "GIT_REMOTE_UPDATE_STRATEGY CHECKOUT" in cmake_lists
 
@@ -310,6 +310,8 @@ def test_auto_win_msvc_tracks_latest_master(
     assert re.search(r"ref:\s*[0-9a-f]{7,40}\b", ci_yml) is None
 
     precommit_yml = (REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    assert "id: forbid-patch-and-diff-files" in precommit_yml
+    assert "id: forbid-toybox-source-patching" in precommit_yml
     assert "id: build-msdos" in precommit_yml
     assert "id: test-msdos" in precommit_yml
     assert "precommit_matrix.py" in precommit_yml
@@ -440,34 +442,85 @@ def test_cmake_target_hygiene_and_no_globals() -> None:
     assert "target_compile_features(dosmath PUBLIC c_std_90)" in vagrantfile
 
 
-def test_patched_toybox_llp64_and_ci_safeguards(tmp_path: Path) -> None:
-    """Verify LLP64 source staging, ``arc4random_buf`` hookup, DOS prompt cleanup, and CI guards.
+def test_zero_patch_llp64_and_ci_safeguards(tmp_path: Path) -> None:
+    """Verify zero-patch codegen, immutability, ``cdd-c-transform`` LLP64 lowering, and CI guards.
 
     Args:
         tmp_path: Pytest temporary directory fixture.
     """
     nl = chr(10)
+    bs = chr(92)
     tb_dir = _create_mock_toybox_tree(tmp_path)
     pending_dir = tb_dir / "toys" / "pending"
     pending_dir.mkdir(parents=True, exist_ok=True)
 
+    orig_toys_h = nl.join(
+        [
+            '#define TOYBOX_VERSION "0.8.15"',
+            "#include <stddef.h>",
+            "#define GLOBALS(...)",
+            '#include "generated/config.h"',
+            '#include "lib/lib.h"',
+            '#include "generated/globals.h"',
+            "#ifdef FOR_sed",
+            "#define TT this.sed",
+            "#endif",
+            "#ifdef FOR_csplit",
+            "#define TT this.csplit",
+            "#endif",
+            "struct toy_context { char *stacktop; };",
+            "extern struct toy_context toys;",
+            "",
+        ]
+    )
     orig_lib_h = nl.join(
         [
             "struct dirtree {",
+            "  struct dirtree *next;",
             "  long extra; // place for user to store their stuff (can be pointer)",
             "};",
+            "void *xmalloc(unsigned long size);",
             "",
         ]
     )
     orig_lib_c = nl.join(
         [
+            '#include "toys.h"',
+            "static char *tempfile2zap;",
+            "int unlink(const char *p);",
+            "int sprintf(char *s, const char *fmt, ...);",
+            "void lib_demo(char *uuid, char *out) {",
+            f'  char *to = "{bs}{bs}{bs}a{bs}b{bs}e{bs}f{bs}n{bs}r{bs}t{bs}v";',
+            "  int i = 0;",
+            "  (void)to;",
             "  if (1 < (long)tempfile2zap) unlink(tempfile2zap);",
-            'out+=sprintf(out, "-%02x"+!(0x550&(1<<i)), uuid[i]);',
+            '  out += sprintf(out, "-%02x"+!(0x550&(1<<i)), uuid[i]);',
+            "}",
             "",
         ]
     )
-    orig_port_c = f'  xreadall(fd = xopen("/dev/urandom", O_RDONLY), buf, buflen);{nl}'
-    orig_main_c = f"    if (labs((long)toys.stacktop-(long)&which)>24000) return;{nl}"
+    orig_port_c = nl.join(
+        [
+            '#include "toys.h"',
+            "int xopen(char *path, int flags);",
+            "void xreadall(int fd, void *buf, unsigned len);",
+            "void xgetrandom(void *buf, unsigned buflen) {",
+            "  int fd;",
+            '  xreadall(fd = xopen("/dev/urandom", 0), buf, buflen);',
+            "}",
+            "",
+        ]
+    )
+    orig_main_c = nl.join(
+        [
+            '#include "toys.h"',
+            "long labs(long x);",
+            "void toy_singleinit(int which) {",
+            "  if (labs((long)toys.stacktop-(long)&which)>24000) return;",
+            "}",
+            "",
+        ]
+    )
     orig_sed_c = nl.join(
         [
             "/* sed.c",
@@ -477,10 +530,19 @@ def test_patched_toybox_llp64_and_ci_safeguards(tmp_path: Path) -> None:
             "  default y",
             "*/",
             "#define FOR_sed",
-            "  command = (void *)(TT.restart ? ((unsigned long)TT.restart)-1",
+            '#include "toys.h"',
+            "GLOBALS(",
+            "  void *pattern, *restart;",
+            "  long count;",
+            ")",
+            "struct sed_cmd { struct sed_cmd *next; };",
+            "int sprintf(char *s, const char *fmt, ...);",
+            "void sed_demo(char *toybuf) {",
+            ("  struct sed_cmd *command = (void *)(TT.restart ? ((unsigned long)TT.restart)-1"),
             "    : (unsigned long)TT.pattern);",
-            "TT.restart = (void *)(((unsigned long)command->next)+1);",
-            'sprintf(toybuf, "%ld", TT.count);',
+            "  TT.restart = (void *)(((unsigned long)command->next)+1);",
+            '  sprintf(toybuf, "%ld", TT.count);',
+            "}",
             "",
         ]
     )
@@ -492,7 +554,13 @@ def test_patched_toybox_llp64_and_ci_safeguards(tmp_path: Path) -> None:
             '  bool "bc"',
             "  default y",
             "*/",
+            "#define FOR_bc",
+            '#include "toys.h"',
+            "char *bc_demo(char *ptr, char *str) {",
+            "  char *s;",
             "  s = xmalloc(((unsigned long) ptr) - ((unsigned long) str) + 1);",
+            "  return s;",
+            "}",
             "",
         ]
     )
@@ -504,11 +572,20 @@ def test_patched_toybox_llp64_and_ci_safeguards(tmp_path: Path) -> None:
             '  bool "csplit"',
             "  default y",
             "*/",
-            '      } else if (!sscanf(rule,"{%lu}",&TT.btc)) abrt("bad rule");',
+            "#define FOR_csplit",
+            '#include "toys.h"',
+            "GLOBALS(",
+            "  size_t btc;",
+            ")",
+            "int sscanf(const char *s, const char *fmt, ...);",
+            "int csplit_demo(const char *rule) {",
+            '  return sscanf(rule, "{%lu}", &TT.btc);',
+            "}",
             "",
         ]
     )
 
+    (tb_dir / "toys.h").write_text(orig_toys_h, encoding="utf-8")
     (tb_dir / "lib" / "lib.h").write_text(orig_lib_h, encoding="utf-8")
     (tb_dir / "lib" / "lib.c").write_text(orig_lib_c, encoding="utf-8")
     (tb_dir / "lib" / "portability.c").write_text(orig_port_c, encoding="utf-8")
@@ -532,30 +609,111 @@ def test_patched_toybox_llp64_and_ci_safeguards(tmp_path: Path) -> None:
     )
     assert res.returncode == 0, res.stderr
 
-    # Upstream synthetic source files remain 100% unmodified
-    assert (tb_dir / "lib" / "lib.h").read_text(encoding="utf-8") == orig_lib_h
-    assert (tb_dir / "lib" / "portability.c").read_text(encoding="utf-8") == orig_port_c
-    assert (tb_dir / "toys" / "posix" / "sed.c").read_text(encoding="utf-8") == orig_sed_c
-
-    patched = out_dir / "patched_toybox"
-    assert "intptr_t extra;" in (patched / "lib" / "lib.h").read_text(encoding="utf-8")
-    patched_lib_c = (patched / "lib" / "lib.c").read_text(encoding="utf-8")
-    assert "(uintptr_t)tempfile2zap" in patched_lib_c
-    assert "(unsigned char)uuid[i]" in patched_lib_c
-    assert "arc4random_buf(buf, buflen);" in (patched / "lib" / "portability.c").read_text(
-        encoding="utf-8"
-    )
-    assert "intptr_t _sdiff" in (patched / "main.c").read_text(encoding="utf-8")
-    patched_sed = (patched / "toys" / "posix" / "sed.c").read_text(encoding="utf-8")
-    assert "(uintptr_t)TT.restart" in patched_sed
-    assert "(uintptr_t)TT.pattern" in patched_sed
-    assert "(uintptr_t)command->next" in patched_sed
-    assert "(uintptr_t) ptr" in (patched / "toys" / "pending" / "bc.c").read_text(encoding="utf-8")
-    assert "TT.btc = (size_t)_btc_ul;" in (patched / "toys" / "pending" / "csplit.c").read_text(
-        encoding="utf-8"
-    )
-
+    # Patched staging directory and string-patching helpers must NOT exist
+    assert not (out_dir / "patched_toybox").exists()
+    forbidden_patch_fn = "_tb_patch_" + "toybox_source_content"
+    forbidden_stage_fn = "_tb_stage_" + "patched_sources"
+    codegen_cmake = CMAKE_SCRIPT.read_text(encoding="utf-8")
     cmake_lists = (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert forbidden_patch_fn not in codegen_cmake
+    assert forbidden_stage_fn not in codegen_cmake
+    assert forbidden_patch_fn not in cmake_lists
+    assert "patched_toybox" not in codegen_cmake
+    assert "patched_toybox" not in cmake_lists
+
+    # Upstream synthetic source files remain 100% unmodified
+    assert (tb_dir / "toys.h").read_text(encoding="utf-8") == orig_toys_h
+    assert (tb_dir / "lib" / "lib.h").read_text(encoding="utf-8") == orig_lib_h
+    assert (tb_dir / "lib" / "lib.c").read_text(encoding="utf-8") == orig_lib_c
+    assert (tb_dir / "lib" / "portability.c").read_text(encoding="utf-8") == orig_port_c
+    assert (tb_dir / "main.c").read_text(encoding="utf-8") == orig_main_c
+    assert (tb_dir / "toys" / "posix" / "sed.c").read_text(encoding="utf-8") == orig_sed_c
+    assert (pending_dir / "bc.c").read_text(encoding="utf-8") == orig_bc_c
+    assert (pending_dir / "csplit.c").read_text(encoding="utf-8") == orig_csplit_c
+
+    # Verify cdd-c-transform --with-auto-win-msvc --llp64-safe --transform-local-includes lowering
+    xform_dir = tmp_path / "xform_out"
+    boot_dir = tmp_path / "cdd_boot"
+    driver_cmake = tmp_path / "run_cdd_transform.cmake"
+    driver_cmake.write_text(
+        nl.join(
+            [
+                f'set(CMAKE_SOURCE_DIR "{REPO_ROOT.as_posix()}")',
+                f'set(CMAKE_BINARY_DIR "{boot_dir.as_posix()}")',
+                'set(_awm_rel "auto-win-msvc/cmake/AutoWinMsvcTransform.cmake")',
+                'if(EXISTS "${CMAKE_SOURCE_DIR}/../${_awm_rel}")',
+                '    include("${CMAKE_SOURCE_DIR}/../${_awm_rel}")',
+                'elseif(EXISTS "${CMAKE_SOURCE_DIR}/${_awm_rel}")',
+                '    include("${CMAKE_SOURCE_DIR}/${_awm_rel}")',
+                "else()",
+                '    message(FATAL_ERROR "AutoWinMsvcTransform.cmake not found")',
+                "endif()",
+                "_auto_win_msvc_resolve_cdd_c_transform(_cdd_bin)",
+                "execute_process(",
+                '    COMMAND "${_cdd_bin}"',
+                "        --target-msvc=modern",
+                "        --with-auto-win-msvc",
+                "        --llp64-safe",
+                "        --transform-local-includes",
+                f'        -I "{out_dir.as_posix()}"',
+                f'        -I "{tb_dir.as_posix()}"',
+                f'        -I "{(tb_dir / "lib").as_posix()}"',
+                f'        --root-dir "{tb_dir.as_posix()}"',
+                f'        --out-dir "{xform_dir.as_posix()}"',
+                f'        "{(tb_dir / "lib" / "lib.h").as_posix()}"',
+                f'        "{(tb_dir / "lib" / "lib.c").as_posix()}"',
+                f'        "{(tb_dir / "main.c").as_posix()}"',
+                f'        "{(tb_dir / "toys" / "posix" / "sed.c").as_posix()}"',
+                f'        "{(pending_dir / "bc.c").as_posix()}"',
+                f'        "{(pending_dir / "csplit.c").as_posix()}"',
+                "    RESULT_VARIABLE _xrc",
+                ")",
+                "if(NOT _xrc EQUAL 0)",
+                '    message(FATAL_ERROR "cdd-c-transform failed (${_xrc})")',
+                "endif()",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    xres = subprocess.run(
+        ["cmake", "-P", str(driver_cmake)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert xres.returncode == 0, xres.stderr
+
+    # Upstream remains untouched after cdd-c-transform
+    assert (tb_dir / "lib" / "lib.h").read_text(encoding="utf-8") == orig_lib_h
+    assert (tb_dir / "lib" / "lib.c").read_text(encoding="utf-8") == orig_lib_c
+    assert (tb_dir / "main.c").read_text(encoding="utf-8") == orig_main_c
+
+    assert "intptr_t extra;" in (xform_dir / "lib" / "lib.h").read_text(encoding="utf-8")
+    xform_lib_c = (xform_dir / "lib" / "lib.c").read_text(encoding="utf-8")
+    assert "(intptr_t)tempfile2zap" in xform_lib_c
+    assert f"{bs}033" in xform_lib_c
+    assert f"{bs}e" not in xform_lib_c
+    assert "(unsigned char)" in xform_lib_c
+    xform_main_c = (xform_dir / "main.c").read_text(encoding="utf-8")
+    assert "(intptr_t)toys.stacktop" in xform_main_c
+    assert "(intptr_t)&which" in xform_main_c
+    xform_sed = (xform_dir / "toys" / "posix" / "sed.c").read_text(encoding="utf-8")
+    assert "(uintptr_t)TT.restart" in xform_sed
+    assert "(uintptr_t)TT.pattern" in xform_sed
+    assert "(uintptr_t)command->next" in xform_sed
+    assert "(long)(TT.count)" in xform_sed
+    assert "(uintptr_t) ptr" in (xform_dir / "toys" / "pending" / "bc.c").read_text(
+        encoding="utf-8"
+    )
+    assert "{%zu}" in (xform_dir / "toys" / "pending" / "csplit.c").read_text(encoding="utf-8")
+
+    assert 'SOURCE_ROOT "${TOYBOX_SOURCE_DIR}"' in cmake_lists
+    assert "TRANSFORM_HEADERS" in cmake_lists
+    assert '"--with-auto-win-msvc"' in cmake_lists
+    assert '"--llp64-safe"' in cmake_lists
+    assert "NAME test_upstream_immutability" in cmake_lists
+    assert "/W4 /WX" in cmake_lists
     assert "/we4311" in cmake_lists and "/we4312" in cmake_lists
     assert "/wd4311" not in cmake_lists and "/wd4312" not in cmake_lists
     assert r"s.match?(/\\A[A-Za-z](?::[^>]*>|:|>)[ \\t]*\\z/)" in cmake_lists

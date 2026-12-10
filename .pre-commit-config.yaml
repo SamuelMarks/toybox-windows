@@ -34,6 +34,18 @@ repos:
         entry: "Direct .c/.h files are forbidden in toybox-windows; use ../auto-win-msvc or build-time generation."
         files: '(?i)\.(c|h|h\.in)$'
 
+      - id: forbid-patch-and-diff-files
+        name: Forbid .patch and .diff files in toybox-windows
+        language: fail
+        entry: "Patch and diff files are forbidden in toybox-windows; use cdd-c-transform and ../auto-win-msvc."
+        files: '(?i)\.(patch|diff)$'
+
+      - id: forbid-toybox-source-patching
+        name: Forbid _tb_patch_toybox_source_content in toybox-windows
+        language: pygrep
+        entry: '_tb_patch_toybox_source_content'
+        exclude: '^\.pre-commit-config\.yaml$'
+
       - id: ruff-check
         name: Ruff Linter (D, DOC, ANN, B, E, F, I, UP, W)
         entry: ruff check scripts tests

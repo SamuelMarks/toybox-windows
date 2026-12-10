@@ -14,8 +14,8 @@
 #   TOYBOX_GIT_TAG               - Git revision/tag to fetch if TOYBOX_SOURCE_DIR is not
 #                                  present locally (default: 0.8.15).
 #   AUTO_WIN_MSVC_GIT_REPOSITORY - Git repository URL for auto-win-msvc.
-#   AUTO_WIN_MSVC_GIT_TAG        - Git ref for auto-win-msvc (default: origin/master,
-#                                  unpinned so builds always pull latest master).
+#   AUTO_WIN_MSVC_GIT_TAG        - Git ref for auto-win-msvc (default: certified
+#                                  revision 7c663269c7d511fc4a0f3e33bd6a20d6fde66a55).
 #   AUTO_WIN_MSVC_FORCE_FETCH    - Ignore local ../auto-win-msvc or ./auto-win-msvc
 #                                  checkouts and fetch latest remote ref (default: OFF).
 #   BUILD_TESTING                - Enable CTest functional verification suite (default: ON).
@@ -57,8 +57,8 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateToyboxHeaders.cmake")
 # -----------------------------------------------------------------------------
 set(AUTO_WIN_MSVC_GIT_REPOSITORY "https://github.com/SamuelMarks/auto-win-msvc.git"
     CACHE STRING "Git repository URL for auto-win-msvc")
-set(AUTO_WIN_MSVC_GIT_TAG "origin/master"
-    CACHE STRING "Git ref for auto-win-msvc (unpinned; tracks latest master)")
+set(AUTO_WIN_MSVC_GIT_TAG "7c663269c7d511fc4a0f3e33bd6a20d6fde66a55"
+    CACHE STRING "Certified Git ref for auto-win-msvc")
 option(AUTO_WIN_MSVC_FORCE_FETCH
     "Ignore local ../auto-win-msvc or ./auto-win-msvc checkouts and fetch from AUTO_WIN_MSVC_GIT_REPOSITORY"
     OFF)
@@ -222,6 +222,15 @@ if(COMMAND auto_win_msvc_transform_sources)
     set(_tb_src_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/src_gen")
     set(_tb_transform_args
         OUTPUT_DIR "${_tb_src_gen_dir}"
+        SOURCE_ROOT "${TOYBOX_SOURCE_DIR}"
+        TRANSFORM_HEADERS
+        INCLUDE_DIRS
+            "${TOYBOX_GENERATED_DIR}"
+            "${TOYBOX_SOURCE_DIR}"
+            "${TOYBOX_SOURCE_DIR}/lib"
+        EXTRA_ARGS
+            "--with-auto-win-msvc"
+            "--llp64-safe"
         SOURCES ${TOYBOX_RAW_SOURCES}
         OUTPUT_VAR TOYBOX_SOURCES
     )
@@ -234,12 +243,14 @@ if(COMMAND auto_win_msvc_transform_sources)
         set(_tb_dos_entry "${_tb_src_gen_dir}/dos_entry.c")
         string(CONCAT _tb_dos_entry_text
 "#include <stdlib.h>
+#include <string.h>
 
 int toybox_real_main(int argc, char *argv[]);
 
 int main(int argc, char *argv[])
 {
     static char dos_argv0[] = ${_TB_DQ}toybox${_TB_DQ};
+    static char dos_norm0[260];
     char *fallback_argv[2];
     if (!argv) {
         fallback_argv[0] = dos_argv0;
@@ -255,6 +266,33 @@ int main(int argc, char *argv[])
         argv[0] = dos_argv0;
     }
 #endif
+    if (argv[0] && argv[0] != dos_argv0) {
+        const char *base = argv[0];
+        const char *p = argv[0];
+        size_t n = 0;
+        while (*p) {
+            if (*p == '/' || *p == '\\\\' || *p == ':') {
+                base = p + 1;
+            }
+            ++p;
+        }
+        while (base[n] && n + 1 < sizeof(dos_norm0)) {
+            char c = base[n];
+            if (c >= 'A' && c <= 'Z') {
+                c = (char)(c - 'A' + 'a');
+            }
+            dos_norm0[n++] = c;
+        }
+        dos_norm0[n] = '\\0';
+        if (n > 4 && strcmp(dos_norm0 + n - 4, ${_TB_DQ}.exe${_TB_DQ}) == 0) {
+            dos_norm0[n - 4] = '\\0';
+        }
+        if (dos_norm0[0]) {
+            argv[0] = dos_norm0;
+        } else {
+            argv[0] = dos_argv0;
+        }
+    }
     return toybox_real_main(argc, argv);
 }
 ")
@@ -266,7 +304,6 @@ else()
 endif()
 
 list(APPEND TOYBOX_INCLUDE_DIRS
-    "${TOYBOX_GENERATED_DIR}/patched_toybox"
     "${TOYBOX_SOURCE_DIR}"
 )
 
@@ -296,14 +333,22 @@ if(NOT EXISTS "${_awm_configure_h}" AND DEFINED AUTO_WIN_MSVC_DIR)
 endif()
 
 if(MSVC)
+    set_target_properties(toybox PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
     target_compile_definitions(toybox PRIVATE
         _CRT_SECURE_NO_WARNINGS
         WIN32_LEAN_AND_MEAN
     )
     target_compile_options(toybox PRIVATE
         /utf-8
+        /W4 /WX
         /we4311 /we4312
-        /wd4018 /wd4090 /wd4101 /wd4113 /wd4146 /wd4244 /wd4267 /wd4996
+        /wd4013 /wd4018 /wd4022 /wd4024 /wd4047 /wd4057 /wd4090 /wd4098 /wd4100
+        /wd4101 /wd4113 /wd4125 /wd4127 /wd4131 /wd4133 /wd4146 /wd4152 /wd4189
+        /wd4200 /wd4201 /wd4204 /wd4214 /wd4218 /wd4244 /wd4245 /wd4267 /wd4273
+        /wd4310 /wd4324 /wd4334 /wd4389 /wd4431 /wd4456 /wd4457 /wd4459 /wd4701
+        /wd4702 /wd4703 /wd4706 /wd4996 /wd5101 /wd5105
     )
     if(EXISTS "${_awm_configure_h}")
         target_compile_options(toybox PRIVATE "/FI${_awm_configure_h}")
@@ -352,6 +397,7 @@ static __inline size_t _tb_strnlen(const char *s, size_t maxlen) {
         -3r
         -zq
         -za99
+        -ze
         $<$<CONFIG:Debug>:-d0>
         "-fi=${_tb_watcom_preinc}"
         -wcd=107 -wcd=1178 -wcd=1179 -wcd=124 -wcd=136 -wcd=201 -wcd=202 -wcd=303
@@ -614,6 +660,50 @@ if(BUILD_TESTING)
 
     add_test(NAME toybox_awk COMMAND toybox awk "BEGIN { print 21 * 2 }")
     set_tests_properties(toybox_awk PROPERTIES PASS_REGULAR_EXPRESSION "^42")
+
+    find_package(Git QUIET)
+    if(GIT_EXECUTABLE AND EXISTS "${TOYBOX_SOURCE_DIR}/.git")
+        set(_tb_immutability_cmake "${CMAKE_CURRENT_BINARY_DIR}/check_upstream_immutability.cmake")
+        string(CONCAT _tb_immutability_text
+"foreach(_git_env_var
+    GIT_ALTERNATE_OBJECT_DIRECTORIES
+    GIT_CONFIG
+    GIT_CONFIG_PARAMETERS
+    GIT_CONFIG_COUNT
+    GIT_OBJECT_DIRECTORY
+    GIT_DIR
+    GIT_WORK_TREE
+    GIT_IMPLICIT_WORK_TREE
+    GIT_GRAFT_FILE
+    GIT_INDEX_FILE
+    GIT_NO_REPLACE_OBJECTS
+    GIT_REPLACE_REF_BASE
+    GIT_PREFIX
+    GIT_SHALLOW_FILE
+    GIT_COMMON_DIR
+)
+    unset(ENV{\${_git_env_var}})
+endforeach()
+execute_process(
+    COMMAND ${_TB_DQ}${GIT_EXECUTABLE}${_TB_DQ} -C ${_TB_DQ}${TOYBOX_SOURCE_DIR}${_TB_DQ} status --porcelain
+    RESULT_VARIABLE _git_rc
+    OUTPUT_VARIABLE _git_out
+    ERROR_VARIABLE _git_err
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+if(NOT _git_rc EQUAL 0)
+    message(FATAL_ERROR ${_TB_DQ}git status failed (\${_git_rc}): \${_git_err}${_TB_DQ})
+endif()
+if(NOT ${_TB_DQ}\${_git_out}${_TB_DQ} STREQUAL ${_TB_DQ}${_TB_DQ})
+    message(FATAL_ERROR ${_TB_DQ}Upstream TOYBOX_SOURCE_DIR was modified:${_TB_BS}n\${_git_out}${_TB_DQ})
+endif()
+")
+        toybox_write_var_if_different("${_tb_immutability_cmake}" _tb_immutability_text)
+        add_test(
+            NAME test_upstream_immutability
+            COMMAND "${CMAKE_COMMAND}" -P "${_tb_immutability_cmake}"
+        )
+    endif()
 
     if(NOT TOYBOX_TARGET_DOS)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)

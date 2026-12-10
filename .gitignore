@@ -23,6 +23,7 @@ include/
 # Test Outputs
 test_output.txt
 malloc_log.txt
+TODO_PLAN.md
 .coverage
 .pytest_cache/
 .mypy_cache/
