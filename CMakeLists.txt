@@ -14,8 +14,7 @@
 #   TOYBOX_GIT_TAG               - Git revision/tag to fetch if TOYBOX_SOURCE_DIR is not
 #                                  present locally (default: 0.8.15).
 #   AUTO_WIN_MSVC_GIT_REPOSITORY - Git repository URL for auto-win-msvc.
-#   AUTO_WIN_MSVC_GIT_TAG        - Git ref for auto-win-msvc (default: certified
-#                                  revision 7c663269c7d511fc4a0f3e33bd6a20d6fde66a55).
+#   AUTO_WIN_MSVC_GIT_TAG        - Git ref for auto-win-msvc (default: master).
 #   AUTO_WIN_MSVC_FORCE_FETCH    - Ignore local ../auto-win-msvc or ./auto-win-msvc
 #                                  checkouts and fetch latest remote ref (default: OFF).
 #   BUILD_TESTING                - Enable CTest functional verification suite (default: ON).
@@ -57,8 +56,8 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateToyboxHeaders.cmake")
 # -----------------------------------------------------------------------------
 set(AUTO_WIN_MSVC_GIT_REPOSITORY "https://github.com/SamuelMarks/auto-win-msvc.git"
     CACHE STRING "Git repository URL for auto-win-msvc")
-set(AUTO_WIN_MSVC_GIT_TAG "7c663269c7d511fc4a0f3e33bd6a20d6fde66a55"
-    CACHE STRING "Certified Git ref for auto-win-msvc")
+set(AUTO_WIN_MSVC_GIT_TAG "master"
+    CACHE STRING "Git ref for auto-win-msvc")
 option(AUTO_WIN_MSVC_FORCE_FETCH
     "Ignore local ../auto-win-msvc or ./auto-win-msvc checkouts and fetch from AUTO_WIN_MSVC_GIT_REPOSITORY"
     OFF)

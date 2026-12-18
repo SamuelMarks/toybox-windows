@@ -285,7 +285,7 @@ def test_auto_win_msvc_tracks_latest_master(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify certified ``auto-win-msvc`` default ref and ``master`` tracking on reconfigure.
+    """Verify unpinned ``auto-win-msvc`` default ``master`` ref and tracking on reconfigure.
 
     Args:
         tmp_path: Pytest temporary directory fixture.
@@ -298,7 +298,8 @@ def test_auto_win_msvc_tracks_latest_master(
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "outer_git_dir"))
 
     cmake_lists = (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
-    assert 'set(AUTO_WIN_MSVC_GIT_TAG "7c663269c7d511fc4a0f3e33bd6a20d6fde66a55"' in cmake_lists
+    assert 'set(AUTO_WIN_MSVC_GIT_TAG "master"' in cmake_lists
+    assert re.search(r'AUTO_WIN_MSVC_GIT_TAG\s+"[0-9a-f]{7,40}"', cmake_lists) is None
     assert "FETCHCONTENT_UPDATES_DISCONNECTED_AUTO_WIN_MSVC OFF" in cmake_lists
     assert "GIT_REMOTE_UPDATE_STRATEGY CHECKOUT" in cmake_lists
 
@@ -348,7 +349,6 @@ def test_auto_win_msvc_tracks_latest_master(
             f"-DTOYBOX_SOURCE_DIR={tb_dir.as_posix()}",
             "-DAUTO_WIN_MSVC_FORCE_FETCH=ON",
             f"-DAUTO_WIN_MSVC_GIT_REPOSITORY={awm_remote.as_posix()}",
-            "-DAUTO_WIN_MSVC_GIT_TAG=master",
             "-DFETCHCONTENT_UPDATES_DISCONNECTED=ON",
             "-DBUILD_TESTING=OFF",
         ],
@@ -468,13 +468,15 @@ def test_zero_patch_llp64_and_ci_safeguards(tmp_path: Path) -> None:
             "#ifdef FOR_csplit",
             "#define TT this.csplit",
             "#endif",
-            "struct toy_context { char *stacktop; };",
+            "struct toy_context { char *stacktop; char **argv; void *which; };",
             "extern struct toy_context toys;",
             "",
         ]
     )
     orig_lib_h = nl.join(
         [
+            "struct stat { long st_size; };",
+            "struct mtab_list { struct stat stat; };",
             "struct dirtree {",
             "  struct dirtree *next;",
             "  long extra; // place for user to store their stuff (can be pointer)",
@@ -508,6 +510,19 @@ def test_zero_patch_llp64_and_ci_safeguards(tmp_path: Path) -> None:
             "  int fd;",
             '  xreadall(fd = xopen("/dev/urandom", 0), buf, buflen);',
             "}",
+            "char *fs_type_demo(long f_type) {",
+            "#if defined(__APPLE__)",
+            "  (void)f_type;",
+            '  return "apfs";',
+            "#elif defined(__linux__)",
+            "  (void)f_type;",
+            '  char *s = "ext4";',
+            "  int i = 0;",
+            "  return s + i;",
+            "#else",
+            "#error unknown fs_type_demo platform",
+            "#endif",
+            "}",
             "",
         ]
     )
@@ -515,7 +530,12 @@ def test_zero_patch_llp64_and_ci_safeguards(tmp_path: Path) -> None:
         [
             '#include "toys.h"',
             "long labs(long x);",
-            "void toy_singleinit(int which) {",
+            "void toy_singleinit(void *which, char *argv[], void **slot) {",
+            "  size_t pad = sizeof(void *)+1;",
+            "  toys.which = which;",
+            "  toys.argv = argv;",
+            "  if (slot) *slot = slot;",
+            "  (void)pad;",
             "  if (labs((long)toys.stacktop-(long)&which)>24000) return;",
             "}",
             "",
@@ -633,6 +653,7 @@ def test_zero_patch_llp64_and_ci_safeguards(tmp_path: Path) -> None:
 
     # Verify cdd-c-transform --with-auto-win-msvc --llp64-safe --transform-local-includes lowering
     xform_dir = tmp_path / "xform_out"
+    xform_dos_dir = tmp_path / "xform_dos_out"
     boot_dir = tmp_path / "cdd_boot"
     driver_cmake = tmp_path / "run_cdd_transform.cmake"
     driver_cmake.write_text(
@@ -662,6 +683,7 @@ def test_zero_patch_llp64_and_ci_safeguards(tmp_path: Path) -> None:
                 f'        --out-dir "{xform_dir.as_posix()}"',
                 f'        "{(tb_dir / "lib" / "lib.h").as_posix()}"',
                 f'        "{(tb_dir / "lib" / "lib.c").as_posix()}"',
+                f'        "{(tb_dir / "lib" / "portability.c").as_posix()}"',
                 f'        "{(tb_dir / "main.c").as_posix()}"',
                 f'        "{(tb_dir / "toys" / "posix" / "sed.c").as_posix()}"',
                 f'        "{(pending_dir / "bc.c").as_posix()}"',
@@ -669,7 +691,26 @@ def test_zero_patch_llp64_and_ci_safeguards(tmp_path: Path) -> None:
                 "    RESULT_VARIABLE _xrc",
                 ")",
                 "if(NOT _xrc EQUAL 0)",
-                '    message(FATAL_ERROR "cdd-c-transform failed (${_xrc})")',
+                '    message(FATAL_ERROR "cdd-c-transform modern failed (${_xrc})")',
+                "endif()",
+                "execute_process(",
+                '    COMMAND "${_cdd_bin}"',
+                "        --target-msvc=watcom",
+                "        --with-auto-win-msvc",
+                "        --llp64-safe",
+                "        --transform-local-includes",
+                f'        -I "{out_dir.as_posix()}"',
+                f'        -I "{tb_dir.as_posix()}"',
+                f'        -I "{(tb_dir / "lib").as_posix()}"',
+                f'        --root-dir "{tb_dir.as_posix()}"',
+                f'        --out-dir "{xform_dos_dir.as_posix()}"',
+                f'        "{(tb_dir / "lib" / "lib.h").as_posix()}"',
+                f'        "{(tb_dir / "lib" / "portability.c").as_posix()}"',
+                f'        "{(tb_dir / "main.c").as_posix()}"',
+                "    RESULT_VARIABLE _xrc_dos",
+                ")",
+                "if(NOT _xrc_dos EQUAL 0)",
+                '    message(FATAL_ERROR "cdd-c-transform watcom failed (${_xrc_dos})")',
                 "endif()",
                 "",
             ]
@@ -687,9 +728,13 @@ def test_zero_patch_llp64_and_ci_safeguards(tmp_path: Path) -> None:
     # Upstream remains untouched after cdd-c-transform
     assert (tb_dir / "lib" / "lib.h").read_text(encoding="utf-8") == orig_lib_h
     assert (tb_dir / "lib" / "lib.c").read_text(encoding="utf-8") == orig_lib_c
+    assert (tb_dir / "lib" / "portability.c").read_text(encoding="utf-8") == orig_port_c
     assert (tb_dir / "main.c").read_text(encoding="utf-8") == orig_main_c
 
-    assert "intptr_t extra;" in (xform_dir / "lib" / "lib.h").read_text(encoding="utf-8")
+    xform_lib_h = (xform_dir / "lib" / "lib.h").read_text(encoding="utf-8")
+    assert "intptr_t extra;" in xform_lib_h
+    assert "struct stat stat;" in xform_lib_h
+    assert "posix_stat_func" not in xform_lib_h
     xform_lib_c = (xform_dir / "lib" / "lib.c").read_text(encoding="utf-8")
     assert "(intptr_t)tempfile2zap" in xform_lib_c
     assert f"{bs}033" in xform_lib_c
@@ -698,6 +743,15 @@ def test_zero_patch_llp64_and_ci_safeguards(tmp_path: Path) -> None:
     xform_main_c = (xform_dir / "main.c").read_text(encoding="utf-8")
     assert "(intptr_t)toys.stacktop" in xform_main_c
     assert "(intptr_t)&which" in xform_main_c
+    assert "toys.which = which;" in xform_main_c
+    assert "toys.argv = argv;" in xform_main_c
+    assert "*slot = slot;" in xform_main_c
+    assert "toys.which = {" not in xform_main_c
+    assert "sizeof(void *)(uintptr_t)" not in xform_main_c
+    assert "sizeof(void*)+1" in xform_main_c.replace(" ", "")
+    xform_dos_port_c = (xform_dos_dir / "lib" / "portability.c").read_text(encoding="utf-8")
+    assert "#elif defined(__linux__)\n" not in xform_dos_port_c
+    assert xform_dos_port_c.count("defined(__WATCOMC__)") >= 2
     xform_sed = (xform_dir / "toys" / "posix" / "sed.c").read_text(encoding="utf-8")
     assert "(uintptr_t)TT.restart" in xform_sed
     assert "(uintptr_t)TT.pattern" in xform_sed
