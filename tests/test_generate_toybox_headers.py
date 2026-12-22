@@ -315,6 +315,16 @@ def test_auto_win_msvc_tracks_latest_master(
     assert "id: forbid-toybox-source-patching" in precommit_yml
     assert "id: build-msdos" in precommit_yml
     assert "id: test-msdos" in precommit_yml
+    assert "MSDOS_ARCHS" not in precommit_yml
+    assert precommit_yml.count("C_CI_DIR") == 2
+    assert precommit_yml.count("~/repos/c-ci/precommit_matrix.py") == 2
+    assert precommit_yml.count("os.environ.setdefault('DOS_BUILD_TYPE', 'Release')") == 2
+    assert (
+        precommit_yml.count(
+            "os.environ.setdefault('DOS_WORK_DIR', os.path.abspath('.vagrant/c-ci-dos'))"
+        )
+        == 2
+    )
     assert "precommit_matrix.py" in precommit_yml
 
     tb_dir = _create_mock_toybox_tree(tmp_path)
@@ -819,3 +829,108 @@ def test_rmtree_readonly_safe_and_no_raw_rmtree(tmp_path: Path) -> None:
 
     ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci_yml.count("pytest --cov=scripts --cov=tests --cov-branch --cov-fail-under=100") == 2
+
+
+def test_dos_ctest_emulator_unix_socket_and_retry_codegen(tmp_path: Path) -> None:
+    """Verify DOS ``CROSSCOMPILING_EMULATOR`` generates Unix-socket, cache, and retry support.
+
+    Args:
+        tmp_path: Pytest temporary directory fixture.
+    """
+    nl = chr(10)
+    tb_dir = _create_mock_toybox_tree(tmp_path)
+    awm_stub = tmp_path / "awm_stub"
+    awm_stub.mkdir()
+    (awm_stub / "CMakeLists.txt").write_text(
+        nl.join(
+            [
+                "cmake_minimum_required(VERSION 3.15)",
+                "project(auto-win-msvc LANGUAGES NONE)",
+                "add_library(auto-win-msvc INTERFACE)",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    dos_build_dir = tmp_path / "build_dos_emu"
+    cfg_res = subprocess.run(
+        [
+            "cmake",
+            "-B",
+            str(dos_build_dir),
+            "-S",
+            str(REPO_ROOT),
+            "-DWATCOM=TRUE",
+            "-DCMAKE_C_COMPILER_WORKS=TRUE",
+            "-DCMAKE_CROSSCOMPILING_EMULATOR=ruby;dos_ctest_emulator.rb",
+            f"-DTOYBOX_SOURCE_DIR={tb_dir.as_posix()}",
+            f"-DFETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC={awm_stub.as_posix()}",
+            "-DBUILD_TESTING=ON",
+        ],
+        env=build_clean_git_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cfg_res.returncode == 0, cfg_res.stderr
+
+    emulator_rb_path = dos_build_dir / "toybox_dos_ctest_emulator.rb"
+    assert emulator_rb_path.is_file()
+    emulator_rb = emulator_rb_path.read_text(encoding="utf-8")
+
+    assert 'ENV["DOS_SERIAL_SOCKET"]' in emulator_rb
+    assert 'ENV["MSDOS_SERIAL_SOCKET"]' in emulator_rb
+    assert 'ENV["FREEDOS_SERIAL_SOCKET"]' in emulator_rb
+    assert "cfg.transport = :unix_socket" in emulator_rb
+    assert "cfg.serial_socket = serial_socket" in emulator_rb
+    assert "!v.empty? && v.to_i.positive?" in emulator_rb
+    assert "UNIXSocket.new(serial_socket)" in emulator_rb
+    assert 'ENV["DOS_UPLOAD_CACHE_FILE"]' in emulator_rb
+    assert "endpoint_key" in emulator_rb
+    assert "with_comm_retries" in emulator_rb
+    assert "Errno::ECONNREFUSED" in emulator_rb
+    assert "TBPRG.AWK" in emulator_rb
+
+    ctest_file = (dos_build_dir / "CTestTestfile.cmake").read_text(encoding="utf-8")
+    assert "toybox_dos_ctest_emulator.rb" in ctest_file
+    assert "/usr/bin/env" in ctest_file
+
+    # Verify explicit host Ruby binary path in CMAKE_CROSSCOMPILING_EMULATOR is preserved
+    fake_ruby = tmp_path / "ruby32.exe"
+    fake_ruby.write_bytes(b"")
+    dos_build_explicit = tmp_path / "build_dos_emu_explicit"
+    cfg_explicit = subprocess.run(
+        [
+            "cmake",
+            "-B",
+            str(dos_build_explicit),
+            "-S",
+            str(REPO_ROOT),
+            "-DWATCOM=TRUE",
+            "-DCMAKE_C_COMPILER_WORKS=TRUE",
+            f"-DCMAKE_CROSSCOMPILING_EMULATOR={fake_ruby.as_posix()};dos_ctest_emulator.rb",
+            f"-DTOYBOX_SOURCE_DIR={tb_dir.as_posix()}",
+            f"-DFETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC={awm_stub.as_posix()}",
+            "-DBUILD_TESTING=ON",
+        ],
+        env=build_clean_git_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cfg_explicit.returncode == 0, cfg_explicit.stderr
+    explicit_ctest = (dos_build_explicit / "CTestTestfile.cmake").read_text(encoding="utf-8")
+    assert fake_ruby.as_posix() in explicit_ctest
+    assert "toybox_dos_ctest_emulator.rb" in explicit_ctest
+
+    vagrantfile = (REPO_ROOT / "vagrant" / "dos" / "Vagrantfile").read_text(encoding="utf-8")
+    assert 'ENV["DOS_SERIAL_SOCKET"]' in vagrantfile
+    assert 'ENV["MSDOS_SERIAL_SOCKET"]' in vagrantfile
+    assert 'ENV["FREEDOS_SERIAL_SOCKET"]' in vagrantfile
+    assert "cfg.transport = :unix_socket" in vagrantfile
+    assert "cfg.serial_socket = serial_sock" in vagrantfile
+    assert "!v.empty? && v.to_i.positive?" in vagrantfile
+    assert "with_comm_retries" in vagrantfile
+    assert "TBPRG.AWK" in vagrantfile
+    assert "TOYBOXPRG.AWK" not in vagrantfile

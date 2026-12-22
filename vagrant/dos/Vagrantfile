@@ -367,9 +367,18 @@ module MSDOSOpenWatcomCI
       if machine && machine.respond_to?(:communicate) && machine.communicate.respond_to?(:close_socket, true)
         machine.communicate.send(:close_socket)
       end
+      serial_sock = [ENV["DOS_SERIAL_SOCKET"], ENV["MSDOS_SERIAL_SOCKET"], ENV["FREEDOS_SERIAL_SOCKET"]]
+                      .map { |v| v.to_s.strip }
+                      .find { |v| !v.empty? }
       cfg = Bento::VagrantMsdos::Config.new
-      cfg.host = ENV["MSDOS_SERIAL_HOST"] || "127.0.0.1"
-      cfg.port = serial_port
+      if serial_sock && cfg.respond_to?(:transport=) && cfg.respond_to?(:serial_socket=)
+        cfg.transport = :unix_socket
+        cfg.serial_socket = serial_sock
+      else
+        cfg.transport = :telnet if cfg.respond_to?(:transport=)
+        cfg.host = ENV["MSDOS_SERIAL_HOST"] || "127.0.0.1"
+        cfg.port = serial_port
+      end
       cfg.dos_version = dos_version
       cfg.finalize!
       vm_s   = Struct.new(:communicator, :guest).new(:msdos, :msdos)
@@ -519,6 +528,7 @@ module MSDOSOpenWatcomCI
       $LOAD_PATH.unshift(#{bento_lib_dir.inspect}) if File.directory?(#{bento_lib_dir.inspect})
       require "bento/vagrant_msdos"
       require "digest"
+      require "socket"
       require "tempfile"
       require "fileutils"
 
@@ -529,105 +539,164 @@ module MSDOSOpenWatcomCI
       abort("Usage: msdos_ctest_emulator.rb <dos-exe> [args...]") unless exe_path && File.exist?(exe_path)
 
       bs = #{BS.inspect}
-      dos_ver = #{dos_version.inspect}
+      dos_ver = ENV["DOS_VERSION"] || #{dos_version.inspect}
       is_v4 = dos_ver.to_s.start_with?("4")
-      cfg = Bento::VagrantMsdos::Config.new
-      cfg.host = #{serial_host.inspect}
-      cfg.port = #{serial_port}
-      cfg.dos_version = dos_ver
-      cfg.finalize!
+      serial_sock = [ENV["DOS_SERIAL_SOCKET"], ENV["MSDOS_SERIAL_SOCKET"], ENV["FREEDOS_SERIAL_SOCKET"]]
+                      .map { |v| v.to_s.strip }
+                      .find { |v| !v.empty? }
+      raw_host = [ENV["DOS_SERIAL_HOST"], ENV["MSDOS_SERIAL_HOST"], ENV["FREEDOS_SERIAL_HOST"]]
+                   .map { |v| v.to_s.strip }
+                   .find { |v| !v.empty? } || #{serial_host.inspect}
+      raw_port = [ENV["DOS_SERIAL_PORT"], ENV["MSDOS_SERIAL_PORT"], ENV["FREEDOS_SERIAL_PORT"]]
+                   .map { |v| v.to_s.strip }
+                   .find { |v| !v.empty? && v.to_i.positive? }
+      eff_port = (raw_port || #{serial_port.to_s.inspect}).to_i
 
-      vm_s   = Struct.new(:communicator, :guest).new(:msdos, :msdos)
-      conf_s = Struct.new(:vm, :msdos).new(vm_s, cfg)
-      mach_s = Struct.new(:config, :data_dir).new(conf_s, nil)
-      comm   = Bento::VagrantMsdos::Communicator.new(mach_s)
-
-      begin
-        raw_stem = File.basename(exe_path, ".*").upcase.gsub(/[^A-Z0-9_]/, "")[0, 8]
-        raw_stem = "DOSTEST" if raw_stem.empty?
-        dos_name = "\#{raw_stem}.EXE"
-        dos_dir  = is_v4 ? "C:\#{bs}TEMP" : "C:"
-        dos_path = "\#{dos_dir}\#{bs}\#{dos_name}"
-        cmd_exe  = is_v4 ? dos_path : dos_name
-
-        if is_v4
-          comm.execute("IF NOT EXIST C:\#{bs}TEMP\#{bs}NUL MKDIR C:\#{bs}TEMP", error_check: false)
+      build_comm = lambda do
+        cfg = Bento::VagrantMsdos::Config.new
+        if serial_sock && cfg.respond_to?(:transport=) && cfg.respond_to?(:serial_socket=)
+          cfg.transport = :unix_socket
+          cfg.serial_socket = serial_sock
+        else
+          cfg.transport = :telnet if cfg.respond_to?(:transport=)
+          cfg.host = raw_host
+          cfg.port = eff_port
         end
+        cfg.dos_version = dos_ver
+        cfg.finalize!
 
-        # Cache uploaded EXE by SHA-256 + guest existence check so multi-test CTest suites
-        # do not re-upload identical 850 KB binaries on every test invocation.
-        exe_sha = Digest::SHA256.file(exe_path).hexdigest
-        cache_dir = #{cache_dir.inspect}
-        FileUtils.mkdir_p(cache_dir)
-        stamp_file = File.join(cache_dir, "\#{dos_name}.sha256")
-        already_staged = false
-        if File.exist?(stamp_file) && File.read(stamp_file).strip == exe_sha
-          already_staged = is_v4 ? comm.test("IF EXIST \#{dos_path} ECHO OK") : true
-        end
-
-        unless already_staged
-          comm.fast_upload_file!(exe_path, dos_path)
-          File.write(stamp_file, exe_sha)
-        end
-
-        # Translate arguments for DOS COMMAND.COM safety:
-        # For toybox program expressions containing pipes, quotes, braces, or spaces,
-        # stage the program into C:\TEMP\TOYBOXPRG.AWK (or C:\TOYBOXPRG.AWK on MS-DOS 1.25/2.0)
-        # and pass `-f <program_file>` so COMMAND.COM does not split or pipe `|`.
-        dos_args = []
-        filter_staged = false
-        ARGV.each do |arg|
-          is_complex_filter = (%w[| " ' { } [ ]].any? { |c| arg.include?(c) } || arg.include?(" "))
-          if raw_stem == "TOYBOX" && !filter_staged && !arg.start_with?("-") && is_complex_filter
-            flt_upload = "\#{dos_dir}\#{bs}TOYBOXPRG.AWK"
-            flt_arg    = is_v4 ? flt_upload : "TOYBOXPRG.AWK"
-            Tempfile.create(["toyboxprg", ".awk"]) do |tf|
-              tf.binmode
-              tf.write("\#{arg}\\r\\n")
-              tf.flush
-              comm.fast_upload_file!(tf.path, flt_upload)
-            end
-            dos_args << "-f" << flt_arg
-            filter_staged = true
-          else
-            dos_args << arg
+        vm_s   = Struct.new(:communicator, :guest).new(:msdos, :msdos)
+        conf_s = Struct.new(:vm, :msdos).new(vm_s, cfg)
+        mach_s = Struct.new(:config, :data_dir).new(conf_s, nil)
+        comm_i = Bento::VagrantMsdos::Communicator.new(mach_s)
+        if serial_sock && !cfg.respond_to?(:serial_socket=)
+          comm_i.define_singleton_method(:open_socket) do
+            @socket = UNIXSocket.new(serial_sock) if @socket.nil? || @socket.closed?
+            @socket
           end
         end
-
-        arg_str = dos_args.join(" ")
-        dos32a_bin = is_v4 ? "C:\#{bs}BENTO\#{bs}DOS32A.EXE" : "DOS32A.EXE"
-        run_line =
-          if #{dos_32bit ? "true" : "false"}
-            arg_str.empty? ? "\#{dos32a_bin} \#{cmd_exe}" : "\#{dos32a_bin} \#{cmd_exe} \#{arg_str}"
-          else
-            arg_str.empty? ? cmd_exe : "\#{cmd_exe} \#{arg_str}"
-          end
-
-        captured = +""
-        exit_code = comm.execute(run_line, error_check: false) do |_type, data|
-          captured << data
-        end
-        cleaned = captured.gsub("\r\n", "\n")
-                          .lines
-                          .reject do |ln|
-                            s = ln.chomp
-                            unprompted = s.sub(/\A[A-Za-z](?::[^>]*>|:|>)[ \t]*/, "")
-                            ln.include?("DOS/32A warning (9004)") ||
-                              s.match?(/\A[A-Za-z](?::[^>]*>|:|>)[ \t]*\z/) ||
-                              unprompted == run_line ||
-                              unprompted.start_with?("ECHO ===EXIT_")
-                          end
-                          .join
-                          .sub(/\A\n+/, "")
-        $stdout.print(cleaned)
-        $stdout.flush
-        if captured.include?("DOS/32A fatal") || captured.include?("DOS/32A run-time")
-          exit(1)
-        end
-        exit(exit_code.to_i)
-      ensure
-        comm.send(:close_socket) if comm.respond_to?(:close_socket, true)
+        comm_i
       end
+
+      transient_errors = [
+        EOFError,
+        Errno::EAGAIN,
+        Errno::ECONNREFUSED,
+        Errno::ECONNRESET,
+        Errno::ENOTCONN,
+        Errno::EPIPE
+      ]
+
+      with_comm_retries = lambda do |&blk|
+        attempts = 0
+        begin
+          attempts += 1
+          blk.call
+        rescue StandardError => e
+          is_transient = transient_errors.any? { |cls| e.is_a?(cls) } ||
+                         e.message.to_s.match?(/Connection closed by .* serial\/telnet bridge|Connection reset|Broken pipe/i)
+          raise e unless is_transient && attempts < 6
+
+          sleep(0.05 * (2**(attempts - 1)))
+          retry
+        end
+      end
+
+      raw_args = ARGV.dup
+      captured, exit_code, run_line = with_comm_retries.call do
+        comm = build_comm.call
+        begin
+          raw_stem = File.basename(exe_path, ".*").upcase.gsub(/[^A-Z0-9_]/, "")[0, 8]
+          raw_stem = "DOSTEST" if raw_stem.empty?
+          dos_name = "\#{raw_stem}.EXE"
+          dos_dir  = is_v4 ? "C:\#{bs}TEMP" : "C:"
+          dos_path = "\#{dos_dir}\#{bs}\#{dos_name}"
+          cmd_exe  = is_v4 ? dos_path : dos_name
+
+          # Cache uploaded EXE by SHA-256 + guest existence check so multi-test CTest suites
+          # do not re-upload identical 850 KB binaries on every test invocation.
+          exe_sha = Digest::SHA256.file(exe_path).hexdigest
+          upload_cache = ENV["DOS_UPLOAD_CACHE_FILE"].to_s.strip
+          has_vm_cache = !upload_cache.empty?
+          eff_cache_dir = has_vm_cache ? File.join(File.dirname(upload_cache), "toybox_stage_cache") : #{cache_dir.inspect}
+          FileUtils.mkdir_p(eff_cache_dir)
+          ep_key = Digest::SHA256.hexdigest(serial_sock ? "unix:\#{serial_sock}" : "tcp:\#{raw_host}:\#{eff_port}")[0, 12]
+          stamp_file = File.join(eff_cache_dir, "\#{dos_ver}_\#{ep_key}_\#{dos_name}.sha256")
+          already_staged = false
+          if File.exist?(stamp_file) && File.read(stamp_file).strip == exe_sha
+            already_staged = (has_vm_cache || !is_v4) ? true : comm.test("IF EXIST \#{dos_path} ECHO OK")
+          end
+
+          unless already_staged
+            if is_v4
+              comm.execute("IF NOT EXIST C:\#{bs}TEMP\#{bs}NUL MKDIR C:\#{bs}TEMP", error_check: false)
+            end
+            comm.fast_upload_file!(exe_path, dos_path)
+            File.write(stamp_file, exe_sha)
+          end
+
+          # Translate arguments for DOS COMMAND.COM safety:
+          # For toybox awk program expressions containing pipes, quotes, braces, or spaces,
+          # stage the program into 8.3-compliant C:\TEMP\TBPRG.AWK (or C:\TBPRG.AWK on MS-DOS 1.25/2.0)
+          # and pass `-f <program_file>` so COMMAND.COM does not split or pipe `|`.
+          dos_args = []
+          filter_staged = false
+          applet_name = raw_args.first.to_s.downcase
+          raw_args.each_with_index do |arg, idx|
+            is_complex_filter = (%w[| " ' { } [ ]].any? { |c| arg.include?(c) } || arg.include?(" "))
+            if raw_stem == "TOYBOX" && applet_name == "awk" && idx.positive? && !filter_staged && !arg.start_with?("-") && is_complex_filter
+              flt_upload = "\#{dos_dir}\#{bs}TBPRG.AWK"
+              flt_arg    = is_v4 ? flt_upload : "TBPRG.AWK"
+              Tempfile.create(["tbprg", ".awk"]) do |tf|
+                tf.binmode
+                tf.write("\#{arg}\\r\\n")
+                tf.flush
+                comm.fast_upload_file!(tf.path, flt_upload)
+              end
+              dos_args << "-f" << flt_arg
+              filter_staged = true
+            else
+              dos_args << arg
+            end
+          end
+
+          arg_str = dos_args.join(" ")
+          dos32a_bin = is_v4 ? "C:\#{bs}BENTO\#{bs}DOS32A.EXE" : "DOS32A.EXE"
+          cmd_line =
+            if #{dos_32bit ? "true" : "false"}
+              arg_str.empty? ? "\#{dos32a_bin} \#{cmd_exe}" : "\#{dos32a_bin} \#{cmd_exe} \#{arg_str}"
+            else
+              arg_str.empty? ? cmd_exe : "\#{cmd_exe} \#{arg_str}"
+            end
+
+          cap_buf = +""
+          rc = comm.execute(cmd_line, error_check: false) do |_type, data|
+            cap_buf << data
+          end
+          [cap_buf, rc, cmd_line]
+        ensure
+          comm.send(:close_socket) if defined?(comm) && comm && comm.respond_to?(:close_socket, true)
+        end
+      end
+
+      cleaned = captured.gsub("\r\n", "\n")
+                        .lines
+                        .reject do |ln|
+                          s = ln.chomp
+                          unprompted = s.sub(/\A[A-Za-z](?::[^>]*>|:|>)[ \t]*/, "")
+                          ln.include?("DOS/32A warning (9004)") ||
+                            s.match?(/\A[A-Za-z](?::[^>]*>|:|>)[ \t]*\z/) ||
+                            unprompted == run_line ||
+                            unprompted.start_with?("ECHO ===EXIT_")
+                        end
+                        .join
+                        .sub(/\A\n+/, "")
+      $stdout.print(cleaned)
+      $stdout.flush
+      if captured.include?("DOS/32A fatal") || captured.include?("DOS/32A run-time") || captured.include?("Program too big")
+        exit(1)
+      end
+      exit(exit_code.to_i)
     RUBY
     FileUtils.chmod(0o755, emulator_script)
 
